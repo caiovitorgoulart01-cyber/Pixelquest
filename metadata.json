@@ -1,0 +1,6 @@
+{
+  "name": "Crônicas de Thaisgard",
+  "description": "RPG 2D em pixel art com exploração estilo Game Boy, combate em turnos hack-and-slash estilo Tibia, motor de dados D&D para eventos de ambiente e sistema de loot procedural.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

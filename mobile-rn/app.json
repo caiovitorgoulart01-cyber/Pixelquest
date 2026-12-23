@@ -1,0 +1,28 @@
+{
+  "expo": {
+    "name": "Crônicas de Thaisgard",
+    "slug": "cronicas-de-thaisgard",
+    "version": "1.0.0",
+    "orientation": "default",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#0d1117",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0d1117"
+    },
+    "android": {
+      "package": "com.thaisgard.cronicas",
+      "versionCode": 1,
+      "backgroundColor": "#0d1117",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#10131a"
+      }
+    },
+    "plugins": [
+      "expo-screen-orientation"
+    ]
+  }
+}

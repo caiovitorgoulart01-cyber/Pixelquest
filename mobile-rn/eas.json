@@ -1,0 +1,24 @@
+{
+  "cli": {
+    "version": ">= 12.0.0",
+    "appVersionSource": "local"
+  },
+  "build": {
+    "preview": {
+      "distribution": "internal",
+      "android": {
+        "image": "latest",
+        "withoutCredentials": true,
+        "buildType": "apk"
+      }
+    },
+    "production": {
+      "distribution": "internal",
+      "android": {
+        "image": "latest",
+        "withoutCredentials": true,
+        "buildType": "apk"
+      }
+    }
+  }
+}

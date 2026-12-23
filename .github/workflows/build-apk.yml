@@ -1,0 +1,75 @@
+name: Build Native Android APK (React Native Offline)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-native-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-native-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Configurar Java 17 (JDK para React Native / Gradle)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Configurar Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Instalar dependências do projeto React Native (mobile-rn)
+        run: npm install --prefix mobile-rn --no-audit --no-fund
+
+      - name: Validar TypeScript compartilhado
+        run: npm run --prefix mobile-rn typecheck
+
+      - name: Gerar projeto Android nativo (Expo Prebuild — sem WebView)
+        env:
+          CI: "1"
+        run: npm run --prefix mobile-rn prebuild:android -- --no-install
+
+      - name: Compilar APK Nativo Release Offline (Hermes + Gradle)
+        env:
+          NODE_ENV: production
+        run: |
+          cd mobile-rn/android
+          chmod +x gradlew
+          ./gradlew assembleRelease -PreactNativeArchitectures=armeabi-v7a,arm64-v8a --no-daemon
+
+      - name: Preparar arquivo APK final
+        run: |
+          mkdir -p release-apk
+          cp mobile-rn/android/app/build/outputs/apk/release/app-release.apk release-apk/CronicasDeThaisgard-native-offline.apk
+
+      - name: Publicar APK Nativo para download (Artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: CronicasDeThaisgard-native-offline-apk
+          path: release-apk/CronicasDeThaisgard-native-offline.apk
+          retention-days: 30
+
+      - name: Publicar link direto de 1 clique (GitHub Release)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-apk
+          name: Crônicas de Thaisgard — APK Nativo Offline
+          body: Clique em `CronicasDeThaisgard-native-offline.apk` abaixo para baixar e instalar diretamente no Android (100% offline, sem WebView).
+          files: release-apk/CronicasDeThaisgard-native-offline.apk
+          make_latest: true

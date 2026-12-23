@@ -1,0 +1,1886 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as ScreenOrientation from 'expo-screen-orientation';
+import { StatusBar } from 'expo-status-bar';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+
+import type {
+  ActiveDialogue,
+  ActiveEnemy,
+  ActiveEventModal,
+  ActivePuzzleModal,
+  CombatState,
+  DialogueChoice,
+  DiceRollEntry,
+  Direction,
+  EquipmentSlot,
+  FloatingText,
+  GameScreen,
+  LootItem,
+  MoveDirection,
+  PlayerState,
+  SkillAttribute,
+  SkillDefinition,
+  VocationId,
+  WorldEntity,
+  ZoneId,
+  ZoneOmen,
+} from '../src/types/game';
+import {
+  ATTRIBUTE_LABELS,
+  VOCATIONS,
+  computeDerivedStats,
+  formatMod,
+  getModifier,
+  rollD20,
+  rollDice,
+  rollDie,
+  rollZoneOmen,
+  xpRequiredForLevel,
+} from '../src/engine/dnd';
+import { createStarterEquipment, generateProceduralLoot } from '../src/engine/loot';
+import {
+  BLOCKING_TILES,
+  ENCOUNTER_TILES,
+  ENEMIES,
+  ZONES,
+  pickWeightedEncounter,
+} from '../src/engine/world';
+import {
+  buildBossVictoryDialogue,
+  buildIntroDialogue,
+  buildPuzzleModal,
+  buildStoryDialogue,
+  countFragments,
+  createInitialStory,
+  getCurrentQuestObjective,
+} from '../src/engine/story';
+
+import { nativeFeedback } from './src/nativeFeedback';
+import { COLORS, OMEN_COLORS } from './src/theme';
+import { TitleScreenNative } from './src/components/TitleScreenNative';
+import { WorldMapView } from './src/components/WorldMapView';
+import {
+  GamepadDeck,
+  LandscapeLeftGripNative,
+  LandscapeRightGripNative,
+  type SheetTab,
+} from './src/components/GamepadDeck';
+import { BattleSceneNative } from './src/components/BattleSceneNative';
+import {
+  DialogueModalNative,
+  PuzzleModalNative,
+} from './src/components/DialogueAndPuzzleModals';
+import {
+  DefeatModalNative,
+  DndEventModalNative,
+  TownModalNative,
+} from './src/components/GameModalsNative';
+import { AdventurerSheetNative } from './src/components/AdventurerSheetNative';
+
+const SAVE_KEY = 'thaisgard_native_save_v2';
+
+interface SavedBundle {
+  player: PlayerState;
+  omen: ZoneOmen;
+}
+
+function createNewPlayer(name: string, vocation: VocationId): PlayerState {
+  const voc = VOCATIONS[vocation];
+  const basePlayer: PlayerState = {
+    name,
+    vocation,
+    level: 1,
+    xp: 0,
+    xpToNext: xpRequiredForLevel(1),
+    hp: voc.baseHp,
+    maxHp: voc.baseHp,
+    mp: voc.baseMp,
+    maxMp: voc.baseMp,
+    gold: 60,
+    statPoints: 0,
+    attributes: { ...voc.baseAttributes },
+    equipment: createStarterEquipment(vocation),
+    inventory: [],
+    consumables: {
+      healthPotion: 3,
+      manaPotion: 2,
+      suddenDeathRune: 1,
+      antidote: 1,
+    },
+    zone: 'vila',
+    x: 13,
+    y: 11,
+    facing: 'up',
+    kills: 0,
+    defeatedBosses: [],
+    openedEntities: [],
+    blessing: null,
+    story: createInitialStory(),
+  };
+
+  const derived = computeDerivedStats(basePlayer);
+  return {
+    ...basePlayer,
+    hp: derived.maxHp,
+    maxHp: derived.maxHp,
+    mp: derived.maxMp,
+    maxMp: derived.maxMp,
+  };
+}
+
+function nowTimeStr(): string {
+  const d = new Date();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
+function ThaisgardNativeGame() {
+  const dims = useWindowDimensions();
+  const isLandscape = dims.width > dims.height && dims.height < 580;
+
+  const [savedBundle, setSavedBundle] = useState<SavedBundle | null>(null);
+  const [screen, setScreen] = useState<GameScreen>('TITLE_MENU');
+  const [player, setPlayer] = useState<PlayerState>(() =>
+    createNewPlayer('Aventureiro', 'knight')
+  );
+  const [omen, setOmen] = useState<ZoneOmen>(() =>
+    rollZoneOmen(ZONES.vila.name, true)
+  );
+  const [walkStep, setWalkStep] = useState(0);
+  const [statusBanner, setStatusBanner] = useState(
+    'Bem-vindo à Vila de Thaisgard! Fale com o Capitão Aldric na praça.'
+  );
+  const [combat, setCombat] = useState<CombatState | null>(null);
+  const [townModal, setTownModal] = useState<'healer' | 'merchant' | null>(null);
+  const [eventModal, setEventModal] = useState<ActiveEventModal | null>(null);
+  const [activePuzzle, setActivePuzzle] = useState<ActivePuzzleModal | null>(null);
+  const [activeDialogue, setActiveDialogue] = useState<ActiveDialogue | null>(null);
+  const [diceLog, setDiceLog] = useState<DiceRollEntry[]>([]);
+  const [sheetTab, setSheetTab] = useState<SheetTab>('hero');
+  const [sheetOpen, setSheetOpen] = useState(false);
+
+  const floatIdRef = useRef(1);
+  const logIdRef = useRef(1);
+  const stepsSinceEncounterRef = useRef(0);
+  const enemyTurnTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const zone = ZONES[player.zone];
+  const derived = useMemo(() => computeDerivedStats(player), [player]);
+
+  // Load saved game from AsyncStorage on mount
+  useEffect(() => {
+    AsyncStorage.getItem(SAVE_KEY)
+      .then((raw) => {
+        if (!raw) return;
+        const parsed = JSON.parse(raw) as SavedBundle;
+        if (!parsed?.player?.name || !parsed?.player?.zone || !ZONES[parsed.player.zone]) {
+          return;
+        }
+        const baseStory = createInitialStory();
+        parsed.player.story = {
+          ...baseStory,
+          ...(parsed.player.story ?? {}),
+          traits: parsed.player.story?.traits ?? baseStory.traits,
+          clues: parsed.player.story?.clues ?? [],
+          puzzlesSolved: parsed.player.story?.puzzlesSolved ?? [],
+          bestiary: parsed.player.story?.bestiary ?? {},
+        };
+        setSavedBundle(parsed);
+      })
+      .catch(() => {});
+  }, []);
+
+  // Auto-save to AsyncStorage during active play
+  useEffect(() => {
+    if (screen === 'PLAYING' || screen === 'COMBAT') {
+      const bundle: SavedBundle = { player, omen };
+      setSavedBundle(bundle);
+      AsyncStorage.setItem(SAVE_KEY, JSON.stringify(bundle)).catch(() => {});
+    }
+  }, [player, omen, screen]);
+
+  useEffect(() => {
+    return () => {
+      if (enemyTurnTimeoutRef.current) clearTimeout(enemyTurnTimeoutRef.current);
+    };
+  }, []);
+
+  const appendDiceLog = useCallback(
+    (entry: Omit<DiceRollEntry, 'id' | 'timestamp'>) => {
+      setDiceLog((prev) => [
+        { ...entry, id: logIdRef.current++, timestamp: nowTimeStr() },
+        ...prev.slice(0, 34),
+      ]);
+    },
+    []
+  );
+
+  const toggleOrientation = async () => {
+    nativeFeedback.click();
+    try {
+      if (isLandscape) {
+        await ScreenOrientation.lockAsync(
+          ScreenOrientation.OrientationLock.PORTRAIT_UP
+        );
+      } else {
+        await ScreenOrientation.lockAsync(
+          ScreenOrientation.OrientationLock.LANDSCAPE
+        );
+      }
+    } catch {
+      // Orientation lock optional
+    }
+  };
+
+  const startCombat = useCallback(
+    (templateId: string, sourceEntityId?: string, isRareWild?: boolean) => {
+      const tpl = ENEMIES[templateId];
+      if (!tpl) return;
+
+      stepsSinceEncounterRef.current = 0;
+      const isRare = Boolean(
+        isRareWild || (!sourceEntityId && tpl.encounterRarity === 'rare')
+      );
+      const scaledMaxHp = Math.max(12, Math.round(tpl.maxHp * omen.enemyHpMult));
+      const activeEnemy: ActiveEnemy = {
+        ...tpl,
+        maxHp: scaledMaxHp,
+        hp: scaledMaxHp,
+        atkBonus: tpl.atkBonus + omen.enemyAtkMod,
+        status: { burnTurns: 0, bleedTurns: 0, poisonTurns: 0 },
+        intent: Math.random() < 0.35 ? 'special' : 'attack',
+      };
+
+      nativeFeedback.encounter();
+      setCombat({
+        enemy: activeEnemy,
+        turn: 'player',
+        round: 1,
+        combo: 0,
+        playerDefending: false,
+        playerShieldTurns: 0,
+        playerPoisonTurns: 0,
+        cooldowns: {},
+        lastActionText: isRare
+          ? `ENCONTRO RARO! O lendário ${activeEnemy.name} (Nv.${activeEnemy.level}) surge das sombras!`
+          : `Um ${activeEnemy.name} (Nv.${activeEnemy.level}, CA ${activeEnemy.ac}) bloqueia seu caminho!`,
+        animState: 'idle',
+        floatingTexts: [],
+        sourceEntityId,
+        isRareEncounter: isRare,
+      });
+      setScreen('COMBAT');
+      appendDiceLog({
+        category: 'combat',
+        summary: `${isRare ? '[RARO] ' : ''}Encontro: ${activeEnemy.name}`,
+        detail: `HP ${activeEnemy.maxHp} · CA ${activeEnemy.ac} · Presságio "${omen.title}" (d20: ${omen.roll})`,
+      });
+    },
+    [omen, appendDiceLog]
+  );
+
+  const enterZone = useCallback(
+    (targetZone: ZoneId, tx: number, ty: number) => {
+      const nextZone = ZONES[targetZone];
+      const newOmen = rollZoneOmen(nextZone.name, nextZone.dangerTier === 0);
+      stepsSinceEncounterRef.current = 0;
+      setOmen(newOmen);
+      setPlayer((prev) => ({ ...prev, zone: targetZone, x: tx, y: ty }));
+      nativeFeedback.dice();
+      setStatusBanner(
+        nextZone.dangerTier === 0
+          ? `Você chegou à ${nextZone.name}. Zona segura com Templo, Forja e Arquivo.`
+          : `${nextZone.name} · Presságio d20 [${newOmen.roll}]: ${newOmen.title}!`
+      );
+      appendDiceLog({
+        category: 'environment',
+        summary: `Ambiente: ${nextZone.name} — ${newOmen.title}`,
+        detail: `d20 [${newOmen.roll}] · ${newOmen.description}`,
+        roll: newOmen.roll,
+      });
+    },
+    [appendDiceLog]
+  );
+
+  const handleRerollOmen = useCallback(() => {
+    if (screen !== 'PLAYING' || zone.dangerTier === 0) return;
+    const newOmen = rollZoneOmen(zone.name, false);
+    setOmen(newOmen);
+    const zoneEntityIds = new Set(zone.entities.map((e) => e.id));
+    setPlayer((prev) => ({
+      ...prev,
+      openedEntities: prev.openedEntities.filter((id) => !zoneEntityIds.has(id)),
+    }));
+    nativeFeedback.dice();
+    setStatusBanner(
+      `Novo Presságio (d20: ${newOmen.roll}): ${newOmen.title}! Baús e altares renovados.`
+    );
+    appendDiceLog({
+      category: 'environment',
+      summary: `Novo Presságio: ${newOmen.title}`,
+      detail: `d20 [${newOmen.roll}] · Loot +${newOmen.lootQualityBonus}%`,
+      roll: newOmen.roll,
+    });
+  }, [screen, zone, appendDiceLog]);
+
+  const interactWithEntity = useCallback(
+    (ent: WorldEntity) => {
+      if (ent.requiredFlag && !player.story.flags.includes(ent.requiredFlag)) {
+        nativeFeedback.miss();
+        setStatusBanner(ent.lockedMessage ?? 'Este mecanismo ainda está trancado.');
+        return;
+      }
+      if (ent.kind === 'npc_healer') {
+        nativeFeedback.click();
+        setTownModal('healer');
+        return;
+      }
+      if (ent.kind === 'npc_merchant') {
+        nativeFeedback.click();
+        setTownModal('merchant');
+        return;
+      }
+      if (ent.kind === 'puzzle' && ent.puzzleId) {
+        if (player.story.puzzlesSolved.includes(ent.puzzleId)) {
+          setStatusBanner(`${ent.name} já foi resolvido!`);
+          return;
+        }
+        nativeFeedback.click();
+        setActivePuzzle(buildPuzzleModal(ent.puzzleId, player));
+        return;
+      }
+      if (
+        (ent.kind === 'npc_story' || ent.kind === 'lore_stone' || ent.kind === 'clue') &&
+        ent.storyId
+      ) {
+        const dlg = buildStoryDialogue(ent.storyId, player);
+        if (dlg) {
+          nativeFeedback.click();
+          setActiveDialogue(dlg);
+          return;
+        }
+      }
+      if (ent.kind === 'sign') {
+        nativeFeedback.click();
+        setStatusBanner(ent.dialogue ?? 'Placa antiga.');
+        return;
+      }
+      if (ent.kind === 'boss' || ent.kind === 'elite') {
+        if (player.defeatedBosses.includes(ent.id)) return;
+        if (ent.enemyTemplateId) startCombat(ent.enemyTemplateId, ent.id);
+        return;
+      }
+      if (ent.kind === 'chest' || ent.kind === 'shrine') {
+        if (player.openedEntities.includes(ent.id)) {
+          setStatusBanner('Já saqueado neste ciclo. Role novo Presságio (Y) para renovar.');
+          return;
+        }
+        const statUsed: SkillAttribute =
+          ent.checkStat ?? (ent.kind === 'chest' ? 'dex' : 'wis');
+        const dc = Math.max(8, (ent.dc ?? zone.baseDC) + omen.dcMod);
+        nativeFeedback.click();
+        setEventModal({ entity: ent, phase: 'prompt', statUsed, dc });
+      }
+    },
+    [player, zone.baseDC, omen.dcMod, startCombat]
+  );
+
+  const facingEntity = useMemo(() => {
+    const fx = player.x + (player.facing === 'right' ? 1 : player.facing === 'left' ? -1 : 0);
+    const fy = player.y + (player.facing === 'down' ? 1 : player.facing === 'up' ? -1 : 0);
+    return (
+      zone.entities.find(
+        (e) =>
+          e.x === fx &&
+          e.y === fy &&
+          !((e.kind === 'boss' || e.kind === 'elite') && player.defeatedBosses.includes(e.id))
+      ) ?? null
+    );
+  }, [player.x, player.y, player.facing, player.defeatedBosses, zone.entities]);
+
+  const handleInteractAction = useCallback(() => {
+    if (screen !== 'PLAYING' || townModal || eventModal || activeDialogue || activePuzzle) return;
+    if (facingEntity) {
+      interactWithEntity(facingEntity);
+      return;
+    }
+    const adj = zone.entities.find(
+      (e) =>
+        Math.abs(e.x - player.x) <= 1 &&
+        Math.abs(e.y - player.y) <= 1 &&
+        !(e.x === player.x && e.y === player.y) &&
+        !((e.kind === 'boss' || e.kind === 'elite') && player.defeatedBosses.includes(e.id))
+    );
+    if (adj) {
+      interactWithEntity(adj);
+    } else {
+      setStatusBanner('Nada por perto. Aproxime-se de NPCs, pistas (?), enigmas (✦) ou baús.');
+    }
+  }, [
+    screen,
+    townModal,
+    eventModal,
+    activeDialogue,
+    activePuzzle,
+    facingEntity,
+    interactWithEntity,
+    zone.entities,
+    player.x,
+    player.y,
+    player.defeatedBosses,
+  ]);
+
+  const movePlayer = useCallback(
+    (dir: MoveDirection) => {
+      if (screen !== 'PLAYING' || townModal || eventModal || activeDialogue || activePuzzle) return;
+
+      const dx = dir.includes('right') ? 1 : dir.includes('left') ? -1 : 0;
+      const dy = dir.includes('down') ? 1 : dir.includes('up') ? -1 : 0;
+      const facingDir: Direction =
+        dir === 'up' || dir === 'down' || dir === 'left' || dir === 'right'
+          ? dir
+          : dx !== 0
+          ? dx > 0
+            ? 'right'
+            : 'left'
+          : dy > 0
+          ? 'down'
+          : 'up';
+
+      const isWalkable = (tx: number, ty: number) =>
+        tx >= 0 &&
+        ty >= 0 &&
+        tx < zone.width &&
+        ty < zone.height &&
+        !BLOCKING_TILES.has(zone.tiles[ty][tx]);
+
+      const findEntityAt = (tx: number, ty: number) =>
+        zone.entities.find(
+          (e) =>
+            e.x === tx &&
+            e.y === ty &&
+            !((e.kind === 'boss' || e.kind === 'elite') && player.defeatedBosses.includes(e.id))
+        );
+
+      let nx = player.x + dx;
+      let ny = player.y + dy;
+
+      if (dx !== 0 && dy !== 0) {
+        const diagPortal = zone.portals.find((pt) => pt.x === nx && pt.y === ny);
+        const diagEntity = findEntityAt(nx, ny);
+        const canCutCorner =
+          isWalkable(nx, ny) &&
+          (isWalkable(player.x + dx, player.y) || isWalkable(player.x, player.y + dy));
+        if (!diagPortal && !diagEntity && !canCutCorner) {
+          if (isWalkable(player.x + dx, player.y) && !findEntityAt(player.x + dx, player.y)) {
+            nx = player.x + dx;
+            ny = player.y;
+          } else if (isWalkable(player.x, player.y + dy) && !findEntityAt(player.x, player.y + dy)) {
+            nx = player.x;
+            ny = player.y + dy;
+          }
+        }
+      }
+
+      if (nx < 0 || ny < 0 || nx >= zone.width || ny >= zone.height) {
+        setPlayer((p) => ({ ...p, facing: facingDir }));
+        return;
+      }
+
+      const portal = zone.portals.find((pt) => pt.x === nx && pt.y === ny);
+      if (portal) {
+        const missingFlag =
+          portal.requiredFlag && !player.story.flags.includes(portal.requiredFlag);
+        const missingFrags =
+          portal.requiredFragments && countFragments(player.story) < portal.requiredFragments;
+        const missingClues =
+          portal.requiredClues && player.story.clues.length < portal.requiredClues;
+        if (missingFlag || missingFrags || missingClues) {
+          nativeFeedback.miss();
+          setPlayer((p) => ({ ...p, facing: facingDir }));
+          setStatusBanner(portal.lockedMessage ?? 'Caminho selado! Investigue pistas e enigmas.');
+          return;
+        }
+        enterZone(portal.targetZone, portal.targetX, portal.targetY);
+        return;
+      }
+
+      const entityAtTarget = findEntityAt(nx, ny);
+      if (entityAtTarget) {
+        setPlayer((p) => ({ ...p, facing: facingDir }));
+        interactWithEntity(entityAtTarget);
+        return;
+      }
+
+      const targetTile = zone.tiles[ny][nx];
+      if (BLOCKING_TILES.has(targetTile)) {
+        setPlayer((p) => ({ ...p, facing: facingDir }));
+        return;
+      }
+
+      nativeFeedback.step();
+      setWalkStep((s) => (s + 1) % 4);
+      setPlayer((prev) => ({ ...prev, x: nx, y: ny, facing: facingDir }));
+
+      if (zone.dangerTier > 0 && ENCOUNTER_TILES.has(targetTile)) {
+        stepsSinceEncounterRef.current += 1;
+        const steps = stepsSinceEncounterRef.current;
+        if (steps >= zone.graceSteps) {
+          const pityBoost = steps > 14 ? (steps - 14) * 0.016 : 0;
+          const omenMult =
+            omen.tier === 'cursed' ? 1.18 : omen.tier === 'blessed' ? 0.88 : 1.0;
+          const effectiveRate = Math.min(0.24, zone.encounterRate * omenMult + pityBoost);
+          if (Math.random() < effectiveRate) {
+            const picked = pickWeightedEncounter(zone, omen.tier);
+            if (picked) {
+              startCombat(picked.id, undefined, picked.encounterRarity === 'rare');
+            }
+          }
+        }
+      }
+    },
+    [
+      screen,
+      townModal,
+      eventModal,
+      activeDialogue,
+      activePuzzle,
+      player.x,
+      player.y,
+      player.defeatedBosses,
+      player.story,
+      zone,
+      omen,
+      enterZone,
+      interactWithEntity,
+      startCombat,
+    ]
+  );
+
+  const handleTileTap = useCallback(
+    (tx: number, ty: number) => {
+      const dx = tx - player.x;
+      const dy = ty - player.y;
+      if (dx === 0 && dy === 0) {
+        handleInteractAction();
+        return;
+      }
+      const absX = Math.abs(dx);
+      const absY = Math.abs(dy);
+      if (absX > 0 && absY > 0 && absX <= absY * 2 && absY <= absX * 2) {
+        movePlayer(`${dy > 0 ? 'down' : 'up'}-${dx > 0 ? 'right' : 'left'}` as MoveDirection);
+      } else if (absX >= absY) {
+        movePlayer(dx > 0 ? 'right' : 'left');
+      } else {
+        movePlayer(dy > 0 ? 'down' : 'up');
+      }
+    },
+    [player.x, player.y, movePlayer, handleInteractAction]
+  );
+
+  // --- D&D Event Check ---
+  const handleRollEventCheck = () => {
+    if (!eventModal || eventModal.phase !== 'prompt') return;
+    nativeFeedback.dice();
+    const statMod = getModifier(derived.totalAttributes[eventModal.statUsed]);
+    const roll = rollD20(omen.hasAdvantageOnChecks ? 'advantage' : 'normal');
+    const total = roll.result + statMod;
+    const success =
+      roll.critical === 'nat20' || (roll.critical !== 'nat1' && total >= eventModal.dc);
+
+    let outcomeText = '';
+    let rewardGold = 0;
+    let rewardItem: LootItem | null = null;
+    let damageTaken = 0;
+    let blessingGranted: string | undefined;
+
+    if (eventModal.entity.kind === 'chest') {
+      if (success) {
+        nativeFeedback.loot();
+        rewardGold = Math.round(
+          (25 + zone.dangerTier * 22) * omen.goldMult * (roll.critical === 'nat20' ? 1.5 : 1)
+        );
+        rewardItem = generateProceduralLoot({
+          level: Math.max(player.level, zone.dangerTier * 2),
+          dangerTier: zone.dangerTier,
+          lootQualityBonus:
+            omen.lootQualityBonus +
+            (roll.critical === 'nat20' ? 35 : 18) +
+            (player.blessing?.lootBonus ?? 0),
+          guaranteedMinRarity: roll.critical === 'nat20' ? 'rare' : 'uncommon',
+        });
+        outcomeText = `Baú aberto com sucesso! +${rewardGold} gp e equipamento procedural.`;
+      } else {
+        nativeFeedback.enemyHit();
+        damageTaken = Math.max(4, rollDice(1, 6).total + zone.dangerTier * 3);
+        rewardGold = Math.round(10 * omen.goldMult);
+        outcomeText = `Armadilha acionada (-${damageTaken} HP), mas você recuperou ${rewardGold} gp.`;
+      }
+    } else if (success) {
+      nativeFeedback.heal();
+      blessingGranted = roll.critical === 'nat20' ? 'Aura dos Titãs' : 'Bênção Ancestral';
+      const bonus = roll.critical === 'nat20' ? 3 : 2;
+      outcomeText = `O santuário concedeu ${blessingGranted} (+${bonus} ATK/CA por 5 batalhas) e cura!`;
+      setPlayer((prev) => ({
+        ...prev,
+        hp: Math.min(derived.maxHp, prev.hp + Math.round(derived.maxHp * 0.45)),
+        mp: Math.min(derived.maxMp, prev.mp + Math.round(derived.maxMp * 0.45)),
+        blessing: {
+          name: blessingGranted!,
+          atkBonus: bonus,
+          acBonus: bonus,
+          lootBonus: 15,
+          turnsLeft: 5,
+        },
+      }));
+    } else {
+      nativeFeedback.enemyHit();
+      damageTaken = Math.max(3, rollDie(6) + zone.dangerTier * 2);
+      outcomeText = `A energia do altar repeliu sua mente (-${damageTaken} HP).`;
+    }
+
+    setPlayer((prev) => ({
+      ...prev,
+      gold: prev.gold + rewardGold,
+      hp: Math.max(1, prev.hp - damageTaken),
+      inventory:
+        rewardItem && prev.inventory.length < 24
+          ? [rewardItem, ...prev.inventory]
+          : prev.inventory,
+      openedEntities: prev.openedEntities.includes(eventModal.entity.id)
+        ? prev.openedEntities
+        : [...prev.openedEntities, eventModal.entity.id],
+    }));
+
+    appendDiceLog({
+      category: 'check',
+      summary: `${eventModal.entity.name}: ${success ? 'Sucesso' : 'Falha'}`,
+      detail: `${ATTRIBUTE_LABELS[eventModal.statUsed].short} d20 [${roll.rolls.join('/')}] ${formatMod(statMod)} = ${total} vs CD ${eventModal.dc}`,
+      roll: roll.result,
+    });
+
+    setEventModal({
+      ...eventModal,
+      phase: 'result',
+      rollResult: {
+        raw: roll.rolls[0],
+        secondRoll: roll.rolls[1],
+        modifier: statMod,
+        total,
+        success,
+        critical: roll.critical,
+        outcomeText,
+        rewardGold,
+        rewardItem,
+        damageTaken,
+        blessingGranted,
+      },
+    });
+  };
+
+  // --- Combat Loop ---
+  const pushFloatingText = (
+    current: FloatingText[],
+    target: 'player' | 'enemy',
+    text: string,
+    tone: FloatingText['tone']
+  ): FloatingText[] => [
+    ...current.slice(-4),
+    { id: floatIdRef.current++, target, text, tone },
+  ];
+
+  const resolveVictory = useCallback(
+    (
+      enemy: ActiveEnemy,
+      sourceEntityId?: string,
+      finalText?: string,
+      currentFloats: FloatingText[] = []
+    ) => {
+      const xpGain = Math.round(enemy.xpReward * omen.xpMult);
+      const baseGold =
+        enemy.goldRange[0] +
+        Math.floor(Math.random() * (enemy.goldRange[1] - enemy.goldRange[0] + 1));
+      const goldGain = Math.round(baseGold * omen.goldMult);
+
+      const shouldDropLoot =
+        enemy.tier === 'boss' ||
+        enemy.tier === 'elite' ||
+        Math.random() < Math.min(0.95, enemy.lootChance + omen.lootQualityBonus / 200);
+
+      let droppedItem: LootItem | null = null;
+      if (shouldDropLoot) {
+        const guaranteedMin =
+          enemy.id === 'red_dragon'
+            ? 'legendary'
+            : enemy.tier === 'boss'
+            ? 'epic'
+            : enemy.tier === 'elite' || enemy.encounterRarity === 'rare'
+            ? 'rare'
+            : undefined;
+        droppedItem = generateProceduralLoot({
+          level: Math.max(player.level, enemy.level),
+          dangerTier: zone.dangerTier,
+          lootQualityBonus: omen.lootQualityBonus + (player.blessing?.lootBonus ?? 0),
+          guaranteedMinRarity: guaranteedMin,
+          enemyId: enemy.id,
+          enemyName: enemy.name,
+          encounterRarity: enemy.encounterRarity,
+        });
+      }
+
+      let leveledUp = false;
+      let newLevel = player.level;
+
+      setPlayer((prev) => {
+        let nextXp = prev.xp + xpGain;
+        let nextLv = prev.level;
+        let nextXpReq = prev.xpToNext;
+        let nextStatPts = prev.statPoints;
+        while (nextXp >= nextXpReq) {
+          nextXp -= nextXpReq;
+          nextLv += 1;
+          nextXpReq = xpRequiredForLevel(nextLv);
+          nextStatPts += 2;
+          leveledUp = true;
+        }
+        newLevel = nextLv;
+
+        const nextBlessing =
+          prev.blessing && prev.blessing.turnsLeft > 1
+            ? { ...prev.blessing, turnsLeft: prev.blessing.turnsLeft - 1 }
+            : null;
+        const prevBestiary = prev.story.bestiary ?? {};
+        const prevEntry = prevBestiary[enemy.id];
+
+        const updated: PlayerState = {
+          ...prev,
+          level: nextLv,
+          xp: nextXp,
+          xpToNext: nextXpReq,
+          statPoints: nextStatPts,
+          gold: prev.gold + goldGain,
+          kills: prev.kills + 1,
+          defeatedBosses:
+            sourceEntityId && !prev.defeatedBosses.includes(sourceEntityId)
+              ? [...prev.defeatedBosses, sourceEntityId]
+              : prev.defeatedBosses,
+          inventory:
+            droppedItem && prev.inventory.length < 24
+              ? [droppedItem, ...prev.inventory]
+              : prev.inventory,
+          blessing: nextBlessing,
+          story: {
+            ...prev.story,
+            fragments: {
+              emerald: prev.story.fragments.emerald || enemy.id === 'alpha_wolf',
+              sapphire: prev.story.fragments.sapphire || enemy.id === 'necromancer',
+              ruby: prev.story.fragments.ruby || enemy.id === 'giant_spider',
+            },
+            bestiary: {
+              ...prevBestiary,
+              [enemy.id]: {
+                kills: (prevEntry?.kills ?? 0) + 1,
+                bestDrop: droppedItem?.name ?? prevEntry?.bestDrop,
+              },
+            },
+          },
+        };
+        const d = computeDerivedStats(updated);
+        return {
+          ...updated,
+          maxHp: d.maxHp,
+          maxMp: d.maxMp,
+          hp: leveledUp ? d.maxHp : Math.min(d.maxHp, updated.hp),
+          mp: leveledUp ? d.maxMp : Math.min(d.maxMp, updated.mp),
+        };
+      });
+
+      if (leveledUp) nativeFeedback.levelUp();
+      else nativeFeedback.loot();
+
+      appendDiceLog({
+        category: 'loot',
+        summary: `Vitória vs ${enemy.name}`,
+        detail: `+${xpGain} XP · +${goldGain} gp${droppedItem ? ` · ${droppedItem.name}` : ''}`,
+      });
+
+      setCombat((prev) =>
+        prev
+          ? {
+              ...prev,
+              enemy: { ...enemy, hp: 0 },
+              turn: 'victory',
+              animState: 'idle',
+              lastActionText: finalText ?? `${enemy.name} foi derrotado!`,
+              floatingTexts: currentFloats,
+              rewards: { xp: xpGain, gold: goldGain, loot: droppedItem, leveledUp, newLevel },
+            }
+          : null
+      );
+    },
+    [omen, player.level, player.blessing, zone.dangerTier, appendDiceLog]
+  );
+
+  const scheduleEnemyTurn = useCallback(
+    (snapshotCombat: CombatState, currentPlayerHp: number, currentPlayerMp: number) => {
+      if (enemyTurnTimeoutRef.current) clearTimeout(enemyTurnTimeoutRef.current);
+
+      enemyTurnTimeoutRef.current = setTimeout(() => {
+        let enemy = { ...snapshotCombat.enemy, status: { ...snapshotCombat.enemy.status } };
+        let floats = [...snapshotCombat.floatingTexts];
+        let dotDmg = 0;
+
+        if (enemy.status.burnTurns > 0) {
+          const b = rollDie(6) + Math.floor(player.level / 2);
+          dotDmg += b;
+          enemy.status.burnTurns -= 1;
+          floats = pushFloatingText(floats, 'enemy', `-${b} Fogo`, 'status');
+        }
+        if (enemy.status.bleedTurns > 0) {
+          const bl = rollDie(6) + 2;
+          dotDmg += bl;
+          enemy.status.bleedTurns -= 1;
+          floats = pushFloatingText(floats, 'enemy', `-${bl} Sangue`, 'status');
+        }
+        if (dotDmg > 0) {
+          enemy.hp = Math.max(0, enemy.hp - dotDmg);
+          if (enemy.hp <= 0) {
+            resolveVictory(
+              enemy,
+              snapshotCombat.sourceEntityId,
+              `${enemy.name} caiu pelo dano contínuo!`,
+              floats
+            );
+            return;
+          }
+        }
+
+        const effectiveAC =
+          derived.ac +
+          (snapshotCombat.playerDefending ? 3 : 0) +
+          (snapshotCombat.playerShieldTurns > 0 ? 4 : 0);
+        const isSpecial = enemy.intent === 'special';
+        const d20 = rollD20('normal');
+        const totalAttack = d20.result + enemy.atkBonus + (isSpecial ? 1 : 0);
+        const isHit =
+          d20.critical === 'nat20' || (d20.critical !== 'nat1' && totalAttack >= effectiveAC);
+
+        let nextPlayerHp = currentPlayerHp;
+        let nextPoisonTurns = snapshotCombat.playerPoisonTurns;
+        let actionSummary = '';
+
+        if (isHit) {
+          const baseRoll = rollDice(enemy.damageDice[0], enemy.damageDice[1]);
+          let dmg =
+            baseRoll.total +
+            enemy.damageBonus +
+            (isSpecial && enemy.specialEffect === 'heavy' ? 4 : 0);
+          if (d20.critical === 'nat20') dmg = Math.round(dmg * 1.65);
+          if (snapshotCombat.playerDefending) dmg = Math.max(1, Math.floor(dmg * 0.65));
+          nextPlayerHp = Math.max(0, nextPlayerHp - dmg);
+          nativeFeedback.enemyHit();
+          floats = pushFloatingText(
+            floats,
+            'player',
+            d20.critical === 'nat20' ? `CRÍT -${dmg}` : `-${dmg}`,
+            d20.critical === 'nat20' ? 'crit' : 'damage'
+          );
+          if (isSpecial && enemy.specialEffect === 'poison') nextPoisonTurns = 2;
+          if (isSpecial && enemy.specialEffect === 'drain') {
+            const healE = Math.max(3, Math.floor(dmg * 0.45));
+            enemy.hp = Math.min(enemy.maxHp, enemy.hp + healE);
+          }
+          actionSummary = `${enemy.name} usou ${isSpecial ? enemy.specialName : 'Ataque'} (d20 [${d20.result}] + ${enemy.atkBonus} = ${totalAttack} vs CA ${effectiveAC}) e causou ${dmg} de dano!`;
+        } else {
+          nativeFeedback.miss();
+          floats = pushFloatingText(floats, 'player', 'ESQUIVOU', 'miss');
+          actionSummary = `${enemy.name} errou (d20 [${d20.result}] + ${enemy.atkBonus} = ${totalAttack} vs CA ${effectiveAC})!`;
+        }
+
+        if (nextPoisonTurns > 0 && nextPlayerHp > 0) {
+          const pDmg = Math.max(2, 2 + zone.dangerTier);
+          nextPlayerHp = Math.max(0, nextPlayerHp - pDmg);
+          nextPoisonTurns -= 1;
+        }
+
+        const nextCooldowns: Record<string, number> = {};
+        for (const [k, v] of Object.entries(snapshotCombat.cooldowns)) {
+          if (v > 1) nextCooldowns[k] = v - 1;
+        }
+        enemy.intent = Math.random() < 0.38 ? 'special' : 'attack';
+
+        setPlayer((p) => ({ ...p, hp: nextPlayerHp, mp: currentPlayerMp }));
+
+        if (nextPlayerHp <= 0) {
+          nativeFeedback.defeat();
+          setCombat((prev) =>
+            prev ? { ...prev, enemy, turn: 'defeat', lastActionText: actionSummary } : null
+          );
+          setScreen('GAME_OVER');
+          return;
+        }
+
+        setCombat((prev) =>
+          prev
+            ? {
+                ...prev,
+                enemy,
+                turn: 'player',
+                round: prev.round + 1,
+                playerDefending: false,
+                playerShieldTurns: Math.max(0, snapshotCombat.playerShieldTurns - 1),
+                playerPoisonTurns: nextPoisonTurns,
+                cooldowns: nextCooldowns,
+                animState: 'idle',
+                lastActionText: actionSummary,
+                floatingTexts: floats,
+              }
+            : null
+        );
+      }, 540);
+    },
+    [derived.ac, player.level, zone.dangerTier, resolveVictory]
+  );
+
+  const handleBasicAttack = () => {
+    if (!combat || combat.turn !== 'player') return;
+    const statMod = getModifier(derived.totalAttributes[derived.primaryStat]);
+    const d20 = rollD20(combat.combo >= 3 ? 'advantage' : 'normal');
+    const total = d20.result + derived.atkBonus;
+    const isCrit = d20.result >= derived.critThreshold;
+    const isHit = isCrit || (d20.critical !== 'nat1' && total >= combat.enemy.ac);
+
+    let enemy = { ...combat.enemy };
+    let floats = [...combat.floatingTexts];
+    let nextHp = player.hp;
+    const nextMp = Math.min(derived.maxMp, player.mp + 3);
+    let nextCombo = combat.combo;
+    let msg = '';
+
+    if (isHit) {
+      let dmg = Math.max(2, rollDice(1, 8).total + derived.weaponAtk + statMod);
+      if (isCrit) {
+        dmg = Math.round(dmg * 1.85);
+        nativeFeedback.crit();
+        floats = pushFloatingText(floats, 'enemy', `CRÍT -${dmg}!`, 'crit');
+      } else {
+        nativeFeedback.slash();
+        floats = pushFloatingText(floats, 'enemy', `-${dmg}`, 'damage');
+      }
+      enemy.hp = Math.max(0, enemy.hp - dmg);
+      nextCombo = Math.min(3, combat.combo + 1);
+      if (derived.lifeStealPct > 0) {
+        const stolen = Math.max(1, Math.round((dmg * derived.lifeStealPct) / 100));
+        nextHp = Math.min(derived.maxHp, nextHp + stolen);
+      }
+      msg = `${isCrit ? 'CRÍTICO! ' : ''}Ataque acertou (${total} vs CA ${enemy.ac}) causando ${dmg} de dano!`;
+    } else {
+      nativeFeedback.miss();
+      floats = pushFloatingText(floats, 'enemy', 'ERROU', 'miss');
+      msg = `Seu golpe errou (${total} vs CA ${enemy.ac}).`;
+    }
+
+    setPlayer((p) => ({ ...p, hp: nextHp, mp: nextMp }));
+    if (enemy.hp <= 0) {
+      resolveVictory(enemy, combat.sourceEntityId, msg, floats);
+      return;
+    }
+    const updated: CombatState = {
+      ...combat,
+      enemy,
+      turn: 'enemy',
+      combo: nextCombo,
+      animState: isHit ? 'player_attack' : 'idle',
+      lastActionText: msg,
+      floatingTexts: floats,
+    };
+    setCombat(updated);
+    scheduleEnemyTurn(updated, nextHp, nextMp);
+  };
+
+  const handleUseSkill = (skill: SkillDefinition) => {
+    if (!combat || combat.turn !== 'player' || player.mp < skill.mpCost) return;
+    if ((combat.cooldowns[skill.id] ?? 0) > 0) return;
+    if (skill.comboRequired && combat.combo < skill.comboRequired) return;
+
+    const nextMp = player.mp - skill.mpCost;
+    let nextHp = player.hp;
+    const nextCombo = skill.comboRequired ? 0 : Math.min(3, combat.combo + 1);
+    let nextShield = combat.playerShieldTurns;
+    let nextPoison = combat.playerPoisonTurns;
+    let enemy = { ...combat.enemy, status: { ...combat.enemy.status } };
+    let floats = [...combat.floatingTexts];
+    const nextCooldowns = {
+      ...combat.cooldowns,
+      ...(skill.cooldown > 0 ? { [skill.id]: skill.cooldown + 1 } : {}),
+    };
+    const statMod = getModifier(derived.totalAttributes[skill.scalingStat]);
+    let msg = '';
+
+    if (skill.type === 'heal') {
+      const amount = Math.max(8, rollDice(skill.diceCount, skill.diceSides).total + statMod * 2 + player.level * 2);
+      nextHp = Math.min(derived.maxHp, nextHp + amount);
+      if (skill.id === 'exura_san') nextPoison = 0;
+      nativeFeedback.heal();
+      floats = pushFloatingText(floats, 'player', `+${amount} HP`, 'heal');
+      msg = `"${skill.tibiaIncantation}!" Restaurou ${amount} HP.`;
+    } else if (skill.type === 'buff') {
+      nextShield = 3;
+      nativeFeedback.spell();
+      floats = pushFloatingText(floats, 'player', '+4 CA', 'mana');
+      msg = `"${skill.tibiaIncantation}!" +4 CA por 3 turnos.`;
+    } else {
+      const d20 = rollD20('normal');
+      const hitTotal = d20.result + derived.atkBonus + 1;
+      const isCrit = !skill.autoHit && d20.result >= derived.critThreshold;
+      const isHit = skill.autoHit || isCrit || (d20.critical !== 'nat1' && hitTotal >= enemy.ac);
+      if (isHit) {
+        let dmg =
+          rollDice(skill.diceCount, skill.diceSides).total +
+          (skill.comboRequired ? statMod * 2 : statMod) +
+          Math.floor(derived.weaponAtk * 0.85) +
+          (skill.bonusDamage ?? 0);
+        if (isCrit) dmg = Math.round(dmg * 1.75);
+        dmg = Math.max(4, dmg);
+        enemy.hp = Math.max(0, enemy.hp - dmg);
+        if (skill.statusEffect === 'burn') enemy.status.burnTurns = 2;
+        if (skill.statusEffect === 'bleed') enemy.status.bleedTurns = 2;
+        nativeFeedback.crit();
+        floats = pushFloatingText(floats, 'enemy', `-${dmg}`, isCrit ? 'crit' : 'damage');
+        msg = `"${skill.tibiaIncantation}!" ${skill.name} causou ${dmg} de dano!`;
+      } else {
+        nativeFeedback.miss();
+        floats = pushFloatingText(floats, 'enemy', 'ERROU', 'miss');
+        msg = `"${skill.tibiaIncantation}!" errou o alvo.`;
+      }
+    }
+
+    setPlayer((p) => ({ ...p, hp: nextHp, mp: nextMp }));
+    if (enemy.hp <= 0) {
+      resolveVictory(enemy, combat.sourceEntityId, msg, floats);
+      return;
+    }
+    const updated: CombatState = {
+      ...combat,
+      enemy,
+      turn: 'enemy',
+      combo: nextCombo,
+      playerShieldTurns: nextShield,
+      playerPoisonTurns: nextPoison,
+      cooldowns: nextCooldowns,
+      lastActionText: msg,
+      floatingTexts: floats,
+    };
+    setCombat(updated);
+    scheduleEnemyTurn(updated, nextHp, nextMp);
+  };
+
+  const handleUseConsumable = (
+    itemType: 'healthPotion' | 'manaPotion' | 'suddenDeathRune' | 'antidote'
+  ) => {
+    if (!combat || combat.turn !== 'player' || player.consumables[itemType] <= 0) return;
+    let nextHp = player.hp;
+    let nextMp = player.mp;
+    let nextPoison = combat.playerPoisonTurns;
+    let enemy = { ...combat.enemy };
+    let floats = [...combat.floatingTexts];
+    let msg = '';
+
+    if (itemType === 'healthPotion') {
+      const heal = Math.round(derived.maxHp * 0.35) + 18;
+      nextHp = Math.min(derived.maxHp, nextHp + heal);
+      nativeFeedback.heal();
+      floats = pushFloatingText(floats, 'player', `+${heal} HP`, 'heal');
+      msg = `Poção de Vida: +${heal} HP!`;
+    } else if (itemType === 'manaPotion') {
+      const mana = Math.round(derived.maxMp * 0.45) + 14;
+      nextMp = Math.min(derived.maxMp, nextMp + mana);
+      nativeFeedback.spell();
+      floats = pushFloatingText(floats, 'player', `+${mana} MP`, 'mana');
+      msg = `Poção de Mana: +${mana} MP!`;
+    } else if (itemType === 'antidote') {
+      nextPoison = 0;
+      nextHp = Math.min(derived.maxHp, nextHp + 12);
+      nativeFeedback.heal();
+      floats = pushFloatingText(floats, 'player', '+12 HP', 'heal');
+      msg = 'Antídoto usado! Veneno curado e +12 HP.';
+    } else {
+      const dmg = rollDice(3, 10).total + player.level * 2;
+      enemy.hp = Math.max(0, enemy.hp - dmg);
+      nativeFeedback.crit();
+      floats = pushFloatingText(floats, 'enemy', `SD -${dmg}!`, 'crit');
+      msg = `Runa Morte Súbita causou ${dmg} de dano arcano garantido!`;
+    }
+
+    setPlayer((p) => ({
+      ...p,
+      hp: nextHp,
+      mp: nextMp,
+      consumables: { ...p.consumables, [itemType]: p.consumables[itemType] - 1 },
+    }));
+    if (enemy.hp <= 0) {
+      resolveVictory(enemy, combat.sourceEntityId, msg, floats);
+      return;
+    }
+    const updated: CombatState = {
+      ...combat,
+      enemy,
+      turn: 'enemy',
+      playerPoisonTurns: nextPoison,
+      lastActionText: msg,
+      floatingTexts: floats,
+    };
+    setCombat(updated);
+    scheduleEnemyTurn(updated, nextHp, nextMp);
+  };
+
+  const handleDefend = () => {
+    if (!combat || combat.turn !== 'player') return;
+    nativeFeedback.click();
+    const nextMp = Math.min(derived.maxMp, player.mp + 5);
+    setPlayer((p) => ({ ...p, mp: nextMp }));
+    const updated: CombatState = {
+      ...combat,
+      turn: 'enemy',
+      playerDefending: true,
+      lastActionText: 'Postura defensiva (+3 CA, dano reduzido, +5 MP).',
+      floatingTexts: pushFloatingText(combat.floatingTexts, 'player', 'DEF +3', 'mana'),
+    };
+    setCombat(updated);
+    scheduleEnemyTurn(updated, player.hp, nextMp);
+  };
+
+  const handleFlee = () => {
+    if (!combat || combat.turn !== 'player') return;
+    nativeFeedback.dice();
+    const dexMod = getModifier(derived.totalAttributes.dex);
+    const d20 = rollD20('normal');
+    const dc = combat.enemy.tier === 'boss' ? 15 : 11;
+    const total = d20.result + dexMod;
+    if (total >= dc || d20.critical === 'nat20') {
+      stepsSinceEncounterRef.current = 0;
+      setCombat(null);
+      setScreen('PLAYING');
+      setStatusBanner(`Você escapou de ${combat.enemy.name}!`);
+    } else {
+      const updated: CombatState = {
+        ...combat,
+        turn: 'enemy',
+        lastActionText: `Falha ao fugir (${total} vs CD ${dc})!`,
+      };
+      setCombat(updated);
+      scheduleEnemyTurn(updated, player.hp, player.mp);
+    }
+  };
+
+  const handleFinishCombat = () => {
+    nativeFeedback.click();
+    stepsSinceEncounterRef.current = 0;
+    const defeatedId = combat?.enemy.id;
+    setCombat(null);
+    setScreen('PLAYING');
+    if (defeatedId) {
+      const bossStory = buildBossVictoryDialogue(defeatedId, player.name);
+      if (bossStory) {
+        setActiveDialogue(bossStory);
+        return;
+      }
+    }
+    setStatusBanner('Batalha concluída! Confira sua Mochila.');
+  };
+
+  // --- Dialogue & Puzzle ---
+  const commitNodeRewards = (nodeId: string, dlg: ActiveDialogue) => {
+    const node = dlg.nodes[nodeId];
+    if (!node || (!node.grantFlag && !node.journalEntry && !node.grantClue)) return;
+    setPlayer((prev) => ({
+      ...prev,
+      story: {
+        ...prev.story,
+        flags:
+          node.grantFlag && !prev.story.flags.includes(node.grantFlag)
+            ? [...prev.story.flags, node.grantFlag]
+            : prev.story.flags,
+        journal:
+          node.journalEntry && !prev.story.journal.some((j) => j.id === node.journalEntry!.id)
+            ? [node.journalEntry, ...prev.story.journal]
+            : prev.story.journal,
+        clues:
+          node.grantClue && !prev.story.clues.some((c) => c.id === node.grantClue!.id)
+            ? [node.grantClue, ...prev.story.clues]
+            : prev.story.clues,
+      },
+    }));
+  };
+
+  const handleDialogueAdvance = () => {
+    if (!activeDialogue) return;
+    const node = activeDialogue.nodes[activeDialogue.currentNodeId];
+    if (!node) return setActiveDialogue(null);
+    nativeFeedback.click();
+    commitNodeRewards(node.id, activeDialogue);
+    if (node.nextNodeId && activeDialogue.nodes[node.nextNodeId]) {
+      setActiveDialogue({
+        ...activeDialogue,
+        currentNodeId: node.nextNodeId,
+        lastCheckFeedback: undefined,
+      });
+    } else {
+      setActiveDialogue(null);
+    }
+  };
+
+  const handleDialogueChoice = (choice: DialogueChoice) => {
+    if (!activeDialogue) return;
+    const currentNode = activeDialogue.nodes[activeDialogue.currentNodeId];
+    if (currentNode) commitNodeRewards(currentNode.id, activeDialogue);
+
+    if (
+      choice.grantFlag ||
+      choice.grantTrait ||
+      choice.grantClue ||
+      choice.grantGold ||
+      choice.costGold ||
+      choice.grantItem ||
+      choice.grantBlessing ||
+      choice.completeEnding
+    ) {
+      setPlayer((prev) => {
+        const nextFlags = [...prev.story.flags];
+        if (choice.grantFlag && !nextFlags.includes(choice.grantFlag)) nextFlags.push(choice.grantFlag);
+        if (choice.completeEnding && !nextFlags.includes(choice.completeEnding.flag)) {
+          nextFlags.push(choice.completeEnding.flag);
+        }
+        const nextCons = { ...prev.consumables };
+        if (choice.grantItem) nextCons[choice.grantItem] += 1;
+        const nextTraits = choice.grantTrait
+          ? { ...prev.story.traits, [choice.grantTrait]: prev.story.traits[choice.grantTrait] + 1 }
+          : prev.story.traits;
+        const nextClues =
+          choice.grantClue && !prev.story.clues.some((c) => c.id === choice.grantClue!.id)
+            ? [choice.grantClue, ...prev.story.clues]
+            : prev.story.clues;
+        return {
+          ...prev,
+          gold: Math.max(0, prev.gold + (choice.grantGold ?? 0) - (choice.costGold ?? 0)),
+          consumables: nextCons,
+          blessing: choice.grantBlessing ?? prev.blessing,
+          story: {
+            ...prev.story,
+            flags: nextFlags,
+            traits: nextTraits,
+            clues: nextClues,
+            endingTitle: choice.completeEnding?.title ?? prev.story.endingTitle,
+          },
+        };
+      });
+      nativeFeedback.loot();
+    }
+
+    if (choice.check) {
+      nativeFeedback.dice();
+      const mod = getModifier(derived.totalAttributes[choice.check.stat]);
+      const roll = rollD20('normal');
+      const total = roll.result + mod;
+      const success =
+        roll.critical === 'nat20' || (roll.critical !== 'nat1' && total >= choice.check.dc);
+      setActiveDialogue({
+        ...activeDialogue,
+        currentNodeId: success ? choice.check.successNodeId : choice.check.failNodeId,
+        lastCheckFeedback: {
+          stat: choice.check.stat,
+          raw: roll.result,
+          mod,
+          total,
+          dc: choice.check.dc,
+          success,
+        },
+      });
+      return;
+    }
+
+    if (choice.startBossBattle) {
+      setActiveDialogue(null);
+      startCombat(choice.startBossBattle.templateId, choice.startBossBattle.entityId);
+      return;
+    }
+
+    if (choice.nextNodeId && activeDialogue.nodes[choice.nextNodeId]) {
+      setActiveDialogue({
+        ...activeDialogue,
+        currentNodeId: choice.nextNodeId,
+        lastCheckFeedback: undefined,
+      });
+    } else {
+      setActiveDialogue(null);
+    }
+  };
+
+  const handleSolvePuzzle = (modal: ActivePuzzleModal) => {
+    nativeFeedback.levelUp();
+    setPlayer((prev) => ({
+      ...prev,
+      gold: prev.gold + (modal.rewardGold ?? 0),
+      story: {
+        ...prev.story,
+        flags: prev.story.flags.includes(modal.rewardFlag)
+          ? prev.story.flags
+          : [...prev.story.flags, modal.rewardFlag],
+        puzzlesSolved: prev.story.puzzlesSolved.includes(modal.puzzleId)
+          ? prev.story.puzzlesSolved
+          : [...prev.story.puzzlesSolved, modal.puzzleId],
+        clues:
+          modal.grantClue && !prev.story.clues.some((c) => c.id === modal.grantClue!.id)
+            ? [modal.grantClue, ...prev.story.clues]
+            : prev.story.clues,
+      },
+    }));
+    setStatusBanner(`Enigma resolvido! ${modal.rewardText}`);
+  };
+
+  // --- Quick Heal, Hero & Town Services ---
+  const handleQuickHealOutside = () => {
+    if (screen !== 'PLAYING' || player.consumables.healthPotion <= 0) return;
+    if (player.hp >= derived.maxHp) {
+      setStatusBanner('Sua vida já está completa.');
+      return;
+    }
+    const heal = Math.round(derived.maxHp * 0.35) + 18;
+    nativeFeedback.heal();
+    setPlayer((p) => ({
+      ...p,
+      hp: Math.min(derived.maxHp, p.hp + heal),
+      consumables: { ...p.consumables, healthPotion: p.consumables.healthPotion - 1 },
+    }));
+    setStatusBanner(`Poção de Vida usada (+${heal} HP).`);
+  };
+
+  const handleAllocateStat = (stat: SkillAttribute) => {
+    if (player.statPoints <= 0) return;
+    nativeFeedback.click();
+    setPlayer((prev) => {
+      const next: PlayerState = {
+        ...prev,
+        statPoints: prev.statPoints - 1,
+        attributes: { ...prev.attributes, [stat]: prev.attributes[stat] + 1 },
+      };
+      const d = computeDerivedStats(next);
+      return { ...next, maxHp: d.maxHp, maxMp: d.maxMp };
+    });
+  };
+
+  const handleEquipItem = (item: LootItem) => {
+    if (screen === 'COMBAT') return;
+    nativeFeedback.click();
+    setPlayer((prev) => {
+      const cur = prev.equipment[item.slot];
+      const nextInv = prev.inventory.filter((i) => i.id !== item.id);
+      if (cur) nextInv.unshift(cur);
+      const nextP: PlayerState = {
+        ...prev,
+        equipment: { ...prev.equipment, [item.slot]: item },
+        inventory: nextInv,
+      };
+      const d = computeDerivedStats(nextP);
+      return {
+        ...nextP,
+        maxHp: d.maxHp,
+        maxMp: d.maxMp,
+        hp: Math.min(d.maxHp, nextP.hp),
+        mp: Math.min(d.maxMp, nextP.mp),
+      };
+    });
+  };
+
+  const handleUnequipSlot = (slot: EquipmentSlot) => {
+    if (screen === 'COMBAT') return;
+    const cur = player.equipment[slot];
+    if (!cur || player.inventory.length >= 24) return;
+    nativeFeedback.click();
+    setPlayer((prev) => {
+      const nextP: PlayerState = {
+        ...prev,
+        equipment: { ...prev.equipment, [slot]: null },
+        inventory: [cur, ...prev.inventory],
+      };
+      const d = computeDerivedStats(nextP);
+      return {
+        ...nextP,
+        maxHp: d.maxHp,
+        maxMp: d.maxMp,
+        hp: Math.min(d.maxHp, nextP.hp),
+        mp: Math.min(d.maxMp, nextP.mp),
+      };
+    });
+  };
+
+  const handleStartNewGame = (name: string, vocation: VocationId) => {
+    const fresh = createNewPlayer(name, vocation);
+    stepsSinceEncounterRef.current = 0;
+    setPlayer(fresh);
+    setOmen(rollZoneOmen(ZONES.vila.name, true));
+    setCombat(null);
+    setTownModal(null);
+    setEventModal(null);
+    setActivePuzzle(null);
+    setDiceLog([]);
+    setScreen('PLAYING');
+    setActiveDialogue(buildIntroDialogue(fresh.name));
+  };
+
+  const handleContinueGame = () => {
+    if (!savedBundle) return;
+    stepsSinceEncounterRef.current = 0;
+    setPlayer(savedBundle.player);
+    setOmen(savedBundle.omen);
+    setCombat(null);
+    setScreen('PLAYING');
+    setStatusBanner(`De volta à ${ZONES[savedBundle.player.zone].name}!`);
+  };
+
+  const handleRespawnTown = () => {
+    nativeFeedback.heal();
+    const penalty = Math.floor(player.gold * 0.15);
+    setOmen(rollZoneOmen(ZONES.vila.name, true));
+    setCombat(null);
+    setPlayer((p) => ({
+      ...p,
+      zone: 'vila',
+      x: 4,
+      y: 6,
+      facing: 'down',
+      hp: derived.maxHp,
+      mp: derived.maxMp,
+      gold: Math.max(0, p.gold - penalty),
+    }));
+    setScreen('PLAYING');
+    setStatusBanner('Você acordou no Templo de Thaisgard com Vida e Mana restauradas.');
+  };
+
+  if (screen === 'TITLE_MENU') {
+    return (
+      <SafeAreaView style={styles.safe}>
+        <StatusBar style="light" />
+        <TitleScreenNative
+          hasSavedGame={Boolean(savedBundle)}
+          savedSummary={
+            savedBundle
+              ? {
+                  name: savedBundle.player.name,
+                  level: savedBundle.player.level,
+                  vocation: savedBundle.player.vocation,
+                  zoneName: ZONES[savedBundle.player.zone].name,
+                }
+              : undefined
+          }
+          onStartNewGame={handleStartNewGame}
+          onContinueGame={handleContinueGame}
+        />
+      </SafeAreaView>
+    );
+  }
+
+  const quest = getCurrentQuestObjective(player.story);
+  const crownCount = countFragments(player.story);
+  const interactShortLabel = facingEntity
+    ? facingEntity.kind === 'npc_healer'
+      ? 'TEMPLO'
+      : facingEntity.kind === 'npc_merchant'
+      ? 'FORJA'
+      : facingEntity.kind === 'npc_story'
+      ? 'FALAR'
+      : facingEntity.kind === 'clue'
+      ? 'PISTA'
+      : facingEntity.kind === 'puzzle'
+      ? 'ENIGMA'
+      : facingEntity.kind === 'chest'
+      ? 'BAÚ'
+      : facingEntity.kind === 'boss' || facingEntity.kind === 'elite'
+      ? 'LUTAR'
+      : 'LER'
+    : 'AÇÃO';
+
+  const openTab = (tab: SheetTab) => {
+    setSheetTab(tab);
+    setSheetOpen(true);
+  };
+
+  return (
+    <SafeAreaView style={styles.safe}>
+      <StatusBar style="light" />
+
+      {/* Compact Top HUD Bar */}
+      <View style={styles.topBar}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.topZone} numberOfLines={1}>
+            {zone.name} ·{' '}
+            <Text style={{ color: OMEN_COLORS[omen.tier] }}>
+              d20 [{omen.roll}]
+            </Text>
+          </Text>
+          <Text style={styles.topVitals}>
+            HP {player.hp}/{derived.maxHp} · MP {player.mp}/{derived.maxMp} · {player.gold}gp · Nv.
+            {player.level}
+          </Text>
+        </View>
+        <Pressable onPress={toggleOrientation} style={styles.topBtn}>
+          <Text style={styles.topBtnText}>{isLandscape ? 'Em pé' : 'Deitado'}</Text>
+        </Pressable>
+        <Pressable onPress={() => setScreen('TITLE_MENU')} style={styles.topBtn}>
+          <Text style={styles.topBtnText}>Menu</Text>
+        </Pressable>
+      </View>
+
+      {/* Main Content Area: Landscape Console OR Portrait Handheld */}
+      {screen === 'COMBAT' && combat ? (
+        <View style={styles.bodyPad}>
+          <BattleSceneNative
+            player={player}
+            combat={combat}
+            omen={omen}
+            onBasicAttack={handleBasicAttack}
+            onUseSkill={handleUseSkill}
+            onUseConsumable={handleUseConsumable}
+            onDefend={handleDefend}
+            onFlee={handleFlee}
+            onFinishCombat={handleFinishCombat}
+          />
+        </View>
+      ) : isLandscape ? (
+        <View style={styles.landscapeRow}>
+          <LandscapeLeftGripNative
+            onMove={movePlayer}
+            onOpenTab={openTab}
+            statPoints={player.statPoints}
+          />
+          <View style={styles.landscapeCenter}>
+            <WorldMapView
+              zone={zone}
+              player={player}
+              walkStep={walkStep}
+              onTileTap={handleTileTap}
+              compactLandscape
+            />
+            <Text style={styles.landscapeStatus} numberOfLines={1}>
+              {statusBanner}
+            </Text>
+          </View>
+          <LandscapeRightGripNative
+            onInteract={handleInteractAction}
+            onQuickHeal={handleQuickHealOutside}
+            onRerollOmen={handleRerollOmen}
+            onOpenTab={openTab}
+            canInteract={Boolean(facingEntity)}
+            interactShortLabel={interactShortLabel}
+            potionCount={player.consumables.healthPotion}
+            bagCount={player.inventory.length}
+            isSafeZone={zone.dangerTier === 0}
+          />
+        </View>
+      ) : (
+        <View style={styles.portraitCol}>
+          {/* Active Quest Strip */}
+          <Pressable onPress={() => openTab('map')} style={styles.questStrip}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.questAct}>
+                {quest.actLabel} · {quest.targetZone}
+              </Text>
+              <Text style={styles.questTitle} numberOfLines={1}>
+                {quest.title}
+              </Text>
+            </View>
+            <Text style={styles.crownTag}>Coroa {crownCount}/3</Text>
+          </Pressable>
+
+          {/* Native Pixel Art World Viewport */}
+          <WorldMapView
+            zone={zone}
+            player={player}
+            walkStep={walkStep}
+            onTileTap={handleTileTap}
+          />
+
+          {/* Status Message Strip */}
+          <View style={styles.statusStrip}>
+            <Text style={styles.statusText} numberOfLines={2}>
+              {statusBanner}
+            </Text>
+          </View>
+
+          {/* Authentic Console Gamepad Deck */}
+          <GamepadDeck
+            onMove={movePlayer}
+            onInteract={handleInteractAction}
+            onQuickHeal={handleQuickHealOutside}
+            onRerollOmen={handleRerollOmen}
+            onOpenTab={openTab}
+            canInteract={Boolean(facingEntity)}
+            interactShortLabel={interactShortLabel}
+            potionCount={player.consumables.healthPotion}
+            statPoints={player.statPoints}
+            bagCount={player.inventory.length}
+            isSafeZone={zone.dangerTier === 0}
+          />
+        </View>
+      )}
+
+      {/* Adventurer Sheet Drawer */}
+      <AdventurerSheetNative
+        visible={sheetOpen}
+        activeTab={sheetTab}
+        onTabChange={setSheetTab}
+        onClose={() => setSheetOpen(false)}
+        player={player}
+        omen={omen}
+        diceLog={diceLog}
+        inCombat={screen === 'COMBAT'}
+        onAllocateStat={handleAllocateStat}
+        onEquipItem={handleEquipItem}
+        onUnequipSlot={handleUnequipSlot}
+        onDiscardItem={(id) =>
+          setPlayer((p) => ({ ...p, inventory: p.inventory.filter((i) => i.id !== id) }))
+        }
+        onTeleportTown={() => {
+          setSheetOpen(false);
+          enterZone('vila', 13, 11);
+        }}
+        onRerollOmen={() => {
+          setSheetOpen(false);
+          handleRerollOmen();
+        }}
+      />
+
+      {/* Interactive Modals */}
+      {townModal && (
+        <TownModalNative
+          mode={townModal}
+          player={player}
+          onClose={() => setTownModal(null)}
+          onHealFree={() => {
+            nativeFeedback.heal();
+            setPlayer((p) => ({ ...p, hp: derived.maxHp, mp: derived.maxMp }));
+            setStatusBanner('Vida e Mana restauradas pela Sacerdotisa Lyra!');
+          }}
+          onBuyBlessing={() => {
+            if (player.gold < 45) return;
+            nativeFeedback.levelUp();
+            setPlayer((p) => ({
+              ...p,
+              gold: p.gold - 45,
+              blessing: {
+                name: 'Bênção de Thaisgard',
+                atkBonus: 2,
+                acBonus: 2,
+                lootBonus: 15,
+                turnsLeft: 5,
+              },
+            }));
+          }}
+          onBuyConsumable={(item, cost) => {
+            if (player.gold < cost) return;
+            nativeFeedback.loot();
+            setPlayer((p) => ({
+              ...p,
+              gold: p.gold - cost,
+              consumables: { ...p.consumables, [item]: p.consumables[item] + 1 },
+            }));
+          }}
+          onBuyMysteryGear={() => {
+            if (player.gold < 75 || player.inventory.length >= 24) return;
+            const forged = generateProceduralLoot({
+              level: player.level,
+              dangerTier: Math.max(1, Math.min(4, Math.ceil(player.level / 2))),
+              lootQualityBonus: 22,
+              guaranteedMinRarity: 'uncommon',
+            });
+            nativeFeedback.levelUp();
+            setPlayer((p) => ({
+              ...p,
+              gold: p.gold - 75,
+              inventory: [forged, ...p.inventory],
+            }));
+            setStatusBanner(`Forjado: ${forged.name}!`);
+          }}
+          onSellItem={(itemId) => {
+            const target = player.inventory.find((i) => i.id === itemId);
+            if (!target) return;
+            nativeFeedback.loot();
+            setPlayer((p) => ({
+              ...p,
+              gold: p.gold + target.value,
+              inventory: p.inventory.filter((i) => i.id !== itemId),
+            }));
+          }}
+          onSellAllCommon={() => {
+            const commons = player.inventory.filter((i) => i.rarity === 'common');
+            if (commons.length === 0) return;
+            const totalGold = commons.reduce((s, i) => s + i.value, 0);
+            nativeFeedback.loot();
+            setPlayer((p) => ({
+              ...p,
+              gold: p.gold + totalGold,
+              inventory: p.inventory.filter((i) => i.rarity !== 'common'),
+            }));
+          }}
+        />
+      )}
+
+      {eventModal && (
+        <DndEventModalNative
+          modal={eventModal}
+          player={player}
+          omen={omen}
+          onRoll={handleRollEventCheck}
+          onClose={() => setEventModal(null)}
+        />
+      )}
+
+      {activePuzzle && (
+        <PuzzleModalNative
+          puzzle={activePuzzle}
+          onSolve={handleSolvePuzzle}
+          onClose={() => setActivePuzzle(null)}
+        />
+      )}
+
+      {activeDialogue && (
+        <DialogueModalNative
+          dialogue={activeDialogue}
+          player={player}
+          onAdvance={handleDialogueAdvance}
+          onChoice={handleDialogueChoice}
+        />
+      )}
+
+      {screen === 'GAME_OVER' && (
+        <DefeatModalNative player={player} onRespawn={handleRespawnTown} />
+      )}
+    </SafeAreaView>
+  );
+}
+
+export default function App() {
+  return (
+    <SafeAreaProvider>
+      <ThaisgardNativeGame />
+    </SafeAreaProvider>
+  );
+}
+
+const styles = StyleSheet.create({
+  safe: {
+    flex: 1,
+    backgroundColor: COLORS.bg,
+  },
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    backgroundColor: COLORS.surface,
+    borderBottomWidth: 1,
+    borderColor: COLORS.borderSubtle,
+  },
+  topZone: {
+    color: COLORS.text,
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  topVitals: {
+    color: COLORS.amberLight,
+    fontSize: 11,
+    fontFamily: 'monospace',
+  },
+  topBtn: {
+    backgroundColor: COLORS.surfaceAlt,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 8,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+  },
+  topBtnText: {
+    color: COLORS.text,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  bodyPad: {
+    flex: 1,
+    padding: 10,
+  },
+  portraitCol: {
+    flex: 1,
+    padding: 10,
+    gap: 8,
+    justifyContent: 'space-between',
+  },
+  questStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: 'rgba(245,158,11,0.35)',
+    borderRadius: 12,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    gap: 8,
+  },
+  questAct: {
+    color: COLORS.amberLight,
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  questTitle: {
+    color: COLORS.text,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  crownTag: {
+    color: COLORS.amberLight,
+    fontSize: 11,
+    fontFamily: 'monospace',
+    fontWeight: '800',
+  },
+  statusStrip: {
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.borderSubtle,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  statusText: {
+    color: COLORS.text,
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  landscapeRow: {
+    flex: 1,
+    flexDirection: 'row',
+    padding: 6,
+    gap: 8,
+    alignItems: 'center',
+  },
+  landscapeCenter: {
+    flex: 1,
+    height: '100%',
+    gap: 4,
+  },
+  landscapeStatus: {
+    color: COLORS.textMuted,
+    fontSize: 11,
+    textAlign: 'center',
+  },
+});

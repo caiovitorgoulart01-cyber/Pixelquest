@@ -1,0 +1,12 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+mobile-rn/android/
+mobile-rn/ios/
+mobile-rn/.expo/
+release-apk/
