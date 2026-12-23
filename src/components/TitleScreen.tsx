@@ -6,7 +6,7 @@ import { drawHero } from '../engine/pixelArt';
 import { OfflineIndicator, PWAInstallButton } from './PWAInstallButton';
 
 const NATIVE_APK_DOWNLOAD_URL =
-  'https://github.com/cgoulart01/Rpg/releases/latest/download/CronicasDeThaisgard-native-offline.apk';
+  'https://github.com/caiovitorgoulart01-cyber/Pixelquest/releases/latest/download/CronicasDeThaisgard-native-offline.apk';
 
 interface TitleScreenProps {
   hasSavedGame: boolean;

@@ -9,7 +9,7 @@ class NativeFeedbackEngine {
   }
 
   step() {
-    this.safe(() => Haptics.selectionAsync());
+    // Keep continuous walking silent on the vibration motor so gliding feels smooth and natural
   }
 
   click() {

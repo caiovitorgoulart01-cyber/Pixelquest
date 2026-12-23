@@ -66,7 +66,7 @@ import {
 import { nativeFeedback } from './src/nativeFeedback';
 import { COLORS, OMEN_COLORS } from './src/theme';
 import { TitleScreenNative } from './src/components/TitleScreenNative';
-import { WorldMapView } from './src/components/WorldMapView';
+import { STEP_DURATION_MS, WorldMapView } from './src/components/WorldMapView';
 import {
   GamepadDeck,
   LandscapeLeftGripNative,
@@ -144,6 +144,127 @@ function nowTimeStr(): string {
   return `${hh}:${mm}:${ss}`;
 }
 
+function deltaToMoveDir(dx: number, dy: number): MoveDirection {
+  if (dx > 0 && dy > 0) return 'down-right';
+  if (dx > 0 && dy < 0) return 'up-right';
+  if (dx < 0 && dy > 0) return 'down-left';
+  if (dx < 0 && dy < 0) return 'up-left';
+  if (dx > 0) return 'right';
+  if (dx < 0) return 'left';
+  if (dy > 0) return 'down';
+  return 'up';
+}
+
+/**
+ * Lightweight 8-way BFS pathfinder for smooth tap-to-walk navigation around walls/water.
+ * Allows ending on an entity or portal tile so tapping an NPC, chest, or exit walks up and interacts.
+ */
+function findWalkPath(
+  zone: (typeof ZONES)[ZoneId],
+  startX: number,
+  startY: number,
+  goalX: number,
+  goalY: number,
+  defeatedBosses: string[]
+): MoveDirection[] {
+  if (startX === goalX && startY === goalY) return [];
+  if (goalX < 0 || goalY < 0 || goalX >= zone.width || goalY >= zone.height) return [];
+
+  const isTileBlocked = (tx: number, ty: number) =>
+    tx < 0 ||
+    ty < 0 ||
+    tx >= zone.width ||
+    ty >= zone.height ||
+    BLOCKING_TILES.has(zone.tiles[ty][tx]);
+
+  const hasSolidEntity = (tx: number, ty: number) =>
+    zone.entities.some(
+      (e) =>
+        e.x === tx &&
+        e.y === ty &&
+        !((e.kind === 'boss' || e.kind === 'elite') && defeatedBosses.includes(e.id))
+    );
+
+  const key = (x: number, y: number) => y * zone.width + x;
+  const visited = new Uint8Array(zone.width * zone.height);
+  const parent = new Int32Array(zone.width * zone.height).fill(-1);
+
+  const startKey = key(startX, startY);
+  const goalKey = key(goalX, goalY);
+  const queue: number[] = [startKey];
+  visited[startKey] = 1;
+
+  // Prefer cardinal directions slightly ahead of diagonals for natural RPG routing
+  const dirs: [number, number][] = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+    [1, 1],
+    [1, -1],
+    [-1, 1],
+    [-1, -1],
+  ];
+
+  let found = false;
+  let head = 0;
+  let expanded = 0;
+
+  while (head < queue.length && expanded < 420) {
+    const cur = queue[head++];
+    expanded++;
+    if (cur === goalKey) {
+      found = true;
+      break;
+    }
+    const cx = cur % zone.width;
+    const cy = Math.floor(cur / zone.width);
+
+    for (let i = 0; i < dirs.length; i++) {
+      const [dx, dy] = dirs[i];
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (nx < 0 || ny < 0 || nx >= zone.width || ny >= zone.height) continue;
+
+      const nk = key(nx, ny);
+      if (visited[nk]) continue;
+
+      const isGoal = nk === goalKey;
+      if (!isGoal) {
+        if (isTileBlocked(nx, ny) || hasSolidEntity(nx, ny)) continue;
+      } else if (isTileBlocked(nx, ny) && !hasSolidEntity(nx, ny)) {
+        continue;
+      }
+
+      // Prevent diagonal corner clipping through two solid corners
+      if (dx !== 0 && dy !== 0) {
+        if (isTileBlocked(cx + dx, cy) && isTileBlocked(cx, cy + dy)) continue;
+      }
+
+      visited[nk] = 1;
+      parent[nk] = cur;
+      queue.push(nk);
+    }
+  }
+
+  if (!found) return [];
+
+  const steps: MoveDirection[] = [];
+  let trace = goalKey;
+  while (trace !== startKey && trace !== -1 && steps.length < 28) {
+    const prev = parent[trace];
+    if (prev === -1) break;
+    const tx = trace % zone.width;
+    const ty = Math.floor(trace / zone.width);
+    const px = prev % zone.width;
+    const py = Math.floor(prev / zone.width);
+    steps.push(deltaToMoveDir(tx - px, ty - py));
+    trace = prev;
+  }
+
+  return steps.reverse();
+}
+
 function ThaisgardNativeGame() {
   const dims = useWindowDimensions();
   const isLandscape = dims.width > dims.height && dims.height < 580;
@@ -168,14 +289,30 @@ function ThaisgardNativeGame() {
   const [diceLog, setDiceLog] = useState<DiceRollEntry[]>([]);
   const [sheetTab, setSheetTab] = useState<SheetTab>('hero');
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [tapTarget, setTapTarget] = useState<{ x: number; y: number } | null>(null);
 
   const floatIdRef = useRef(1);
   const logIdRef = useRef(1);
   const stepsSinceEncounterRef = useRef(0);
   const enemyTurnTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestBundleRef = useRef<SavedBundle | null>(null);
+  const lastStepAtRef = useRef(0);
+  const autoWalkQueueRef = useRef<MoveDirection[]>([]);
+  const autoWalkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const idleWalkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const zone = ZONES[player.zone];
   const derived = useMemo(() => computeDerivedStats(player), [player]);
+
+  const cancelAutoWalk = useCallback(() => {
+    autoWalkQueueRef.current = [];
+    if (autoWalkTimerRef.current) {
+      clearTimeout(autoWalkTimerRef.current);
+      autoWalkTimerRef.current = null;
+    }
+    setTapTarget(null);
+  }, []);
 
   // Load saved game from AsyncStorage on mount
   useEffect(() => {
@@ -195,23 +332,49 @@ function ThaisgardNativeGame() {
           puzzlesSolved: parsed.player.story?.puzzlesSolved ?? [],
           bestiary: parsed.player.story?.bestiary ?? {},
         };
+        latestBundleRef.current = parsed;
         setSavedBundle(parsed);
       })
       .catch(() => {});
   }, []);
 
-  // Auto-save to AsyncStorage during active play
+  // Debounced auto-save to AsyncStorage so walking never blocks the JS thread or triggers duplicate re-renders
   useEffect(() => {
-    if (screen === 'PLAYING' || screen === 'COMBAT') {
-      const bundle: SavedBundle = { player, omen };
-      setSavedBundle(bundle);
-      AsyncStorage.setItem(SAVE_KEY, JSON.stringify(bundle)).catch(() => {});
+    if (screen !== 'PLAYING' && screen !== 'COMBAT') return;
+    const bundle: SavedBundle = { player, omen };
+    latestBundleRef.current = bundle;
+
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
     }
+
+    const delayMs = screen === 'COMBAT' ? 250 : 1200;
+    saveTimerRef.current = setTimeout(() => {
+      AsyncStorage.setItem(SAVE_KEY, JSON.stringify(bundle)).catch(() => {});
+    }, delayMs);
+
+    return () => {
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
   }, [player, omen, screen]);
+
+  // Cancel auto-walk immediately whenever combat, modals, or zone changes interrupt exploration
+  useEffect(() => {
+    if (screen !== 'PLAYING' || townModal || eventModal || activeDialogue || activePuzzle) {
+      cancelAutoWalk();
+    }
+  }, [screen, townModal, eventModal, activeDialogue, activePuzzle, player.zone, cancelAutoWalk]);
 
   useEffect(() => {
     return () => {
       if (enemyTurnTimeoutRef.current) clearTimeout(enemyTurnTimeoutRef.current);
+      if (autoWalkTimerRef.current) clearTimeout(autoWalkTimerRef.current);
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      if (idleWalkTimerRef.current) clearTimeout(idleWalkTimerRef.current);
     };
   }, []);
 
@@ -440,152 +603,232 @@ function ThaisgardNativeGame() {
     player.defeatedBosses,
   ]);
 
+  const moveStateRef = useRef({
+    screen,
+    townModal,
+    eventModal,
+    activeDialogue,
+    activePuzzle,
+    player,
+    zone,
+    omen,
+    enterZone,
+    interactWithEntity,
+    startCombat,
+    handleInteractAction,
+  });
+  moveStateRef.current = {
+    screen,
+    townModal,
+    eventModal,
+    activeDialogue,
+    activePuzzle,
+    player,
+    zone,
+    omen,
+    enterZone,
+    interactWithEntity,
+    startCombat,
+    handleInteractAction,
+  };
+
+  const executeStep = useCallback((dir: MoveDirection): boolean => {
+    const st = moveStateRef.current;
+    if (st.screen !== 'PLAYING' || st.townModal || st.eventModal || st.activeDialogue || st.activePuzzle) {
+      return false;
+    }
+
+    const now = Date.now();
+    if (now - lastStepAtRef.current < 110) {
+      return false;
+    }
+    lastStepAtRef.current = now;
+
+    const { player: curPlayer, zone: curZone, omen: curOmen } = st;
+    const dx = dir.includes('right') ? 1 : dir.includes('left') ? -1 : 0;
+    const dy = dir.includes('down') ? 1 : dir.includes('up') ? -1 : 0;
+    const facingDir: Direction =
+      dir === 'up' || dir === 'down' || dir === 'left' || dir === 'right'
+        ? dir
+        : dx !== 0
+        ? dx > 0
+          ? 'right'
+          : 'left'
+        : dy > 0
+        ? 'down'
+        : 'up';
+
+    const isWalkable = (tx: number, ty: number) =>
+      tx >= 0 &&
+      ty >= 0 &&
+      tx < curZone.width &&
+      ty < curZone.height &&
+      !BLOCKING_TILES.has(curZone.tiles[ty][tx]);
+
+    const findEntityAt = (tx: number, ty: number) =>
+      curZone.entities.find(
+        (e) =>
+          e.x === tx &&
+          e.y === ty &&
+          !((e.kind === 'boss' || e.kind === 'elite') && curPlayer.defeatedBosses.includes(e.id))
+      );
+
+    let nx = curPlayer.x + dx;
+    let ny = curPlayer.y + dy;
+
+    // Smooth corner sliding when walking diagonally alongside walls, water, or trees
+    if (dx !== 0 && dy !== 0) {
+      const diagPortal = curZone.portals.find((pt) => pt.x === nx && pt.y === ny);
+      const diagEntity = findEntityAt(nx, ny);
+      const canCutCorner =
+        isWalkable(nx, ny) &&
+        (isWalkable(curPlayer.x + dx, curPlayer.y) || isWalkable(curPlayer.x, curPlayer.y + dy));
+      if (!diagPortal && !diagEntity && !canCutCorner) {
+        if (isWalkable(curPlayer.x + dx, curPlayer.y) && !findEntityAt(curPlayer.x + dx, curPlayer.y)) {
+          nx = curPlayer.x + dx;
+          ny = curPlayer.y;
+        } else if (isWalkable(curPlayer.x, curPlayer.y + dy) && !findEntityAt(curPlayer.x, curPlayer.y + dy)) {
+          nx = curPlayer.x;
+          ny = curPlayer.y + dy;
+        }
+      }
+    }
+
+    if (nx < 0 || ny < 0 || nx >= curZone.width || ny >= curZone.height) {
+      if (curPlayer.facing !== facingDir) {
+        setPlayer((p) => ({ ...p, facing: facingDir }));
+      }
+      return false;
+    }
+
+    const portal = curZone.portals.find((pt) => pt.x === nx && pt.y === ny);
+    if (portal) {
+      const missingFlag =
+        portal.requiredFlag && !curPlayer.story.flags.includes(portal.requiredFlag);
+      const missingFrags =
+        portal.requiredFragments && countFragments(curPlayer.story) < portal.requiredFragments;
+      const missingClues =
+        portal.requiredClues && curPlayer.story.clues.length < portal.requiredClues;
+      if (missingFlag || missingFrags || missingClues) {
+        nativeFeedback.miss();
+        setPlayer((p) => ({ ...p, facing: facingDir }));
+        setStatusBanner(portal.lockedMessage ?? 'Caminho selado! Investigue pistas e enigmas.');
+        return false;
+      }
+      st.enterZone(portal.targetZone, portal.targetX, portal.targetY);
+      return false;
+    }
+
+    const entityAtTarget = findEntityAt(nx, ny);
+    if (entityAtTarget) {
+      setPlayer((p) => ({ ...p, facing: facingDir }));
+      st.interactWithEntity(entityAtTarget);
+      return false;
+    }
+
+    const targetTile = curZone.tiles[ny][nx];
+    if (BLOCKING_TILES.has(targetTile)) {
+      if (curPlayer.facing !== facingDir) {
+        setPlayer((p) => ({ ...p, facing: facingDir }));
+      }
+      return false;
+    }
+
+    nativeFeedback.step();
+    setWalkStep((s) => (s + 1) % 4);
+    if (idleWalkTimerRef.current) clearTimeout(idleWalkTimerRef.current);
+    idleWalkTimerRef.current = setTimeout(() => setWalkStep(0), STEP_DURATION_MS + 45);
+    setPlayer((prev) => ({ ...prev, x: nx, y: ny, facing: facingDir }));
+
+    if (curZone.dangerTier > 0 && ENCOUNTER_TILES.has(targetTile)) {
+      stepsSinceEncounterRef.current += 1;
+      const steps = stepsSinceEncounterRef.current;
+      if (steps >= curZone.graceSteps) {
+        const pityBoost = steps > 14 ? (steps - 14) * 0.016 : 0;
+        const omenMult =
+          curOmen.tier === 'cursed' ? 1.18 : curOmen.tier === 'blessed' ? 0.88 : 1.0;
+        const effectiveRate = Math.min(0.24, curZone.encounterRate * omenMult + pityBoost);
+        if (Math.random() < effectiveRate) {
+          const picked = pickWeightedEncounter(curZone, curOmen.tier);
+          if (picked) {
+            st.startCombat(picked.id, undefined, picked.encounterRarity === 'rare');
+            return false;
+          }
+        }
+      }
+    }
+
+    return true;
+  }, []);
+
+  // Referentially stable handler for Analog Stick — cancels any tap-to-walk queue immediately
   const movePlayer = useCallback(
     (dir: MoveDirection) => {
-      if (screen !== 'PLAYING' || townModal || eventModal || activeDialogue || activePuzzle) return;
-
-      const dx = dir.includes('right') ? 1 : dir.includes('left') ? -1 : 0;
-      const dy = dir.includes('down') ? 1 : dir.includes('up') ? -1 : 0;
-      const facingDir: Direction =
-        dir === 'up' || dir === 'down' || dir === 'left' || dir === 'right'
-          ? dir
-          : dx !== 0
-          ? dx > 0
-            ? 'right'
-            : 'left'
-          : dy > 0
-          ? 'down'
-          : 'up';
-
-      const isWalkable = (tx: number, ty: number) =>
-        tx >= 0 &&
-        ty >= 0 &&
-        tx < zone.width &&
-        ty < zone.height &&
-        !BLOCKING_TILES.has(zone.tiles[ty][tx]);
-
-      const findEntityAt = (tx: number, ty: number) =>
-        zone.entities.find(
-          (e) =>
-            e.x === tx &&
-            e.y === ty &&
-            !((e.kind === 'boss' || e.kind === 'elite') && player.defeatedBosses.includes(e.id))
-        );
-
-      let nx = player.x + dx;
-      let ny = player.y + dy;
-
-      if (dx !== 0 && dy !== 0) {
-        const diagPortal = zone.portals.find((pt) => pt.x === nx && pt.y === ny);
-        const diagEntity = findEntityAt(nx, ny);
-        const canCutCorner =
-          isWalkable(nx, ny) &&
-          (isWalkable(player.x + dx, player.y) || isWalkable(player.x, player.y + dy));
-        if (!diagPortal && !diagEntity && !canCutCorner) {
-          if (isWalkable(player.x + dx, player.y) && !findEntityAt(player.x + dx, player.y)) {
-            nx = player.x + dx;
-            ny = player.y;
-          } else if (isWalkable(player.x, player.y + dy) && !findEntityAt(player.x, player.y + dy)) {
-            nx = player.x;
-            ny = player.y + dy;
-          }
-        }
+      if (autoWalkQueueRef.current.length > 0 || autoWalkTimerRef.current) {
+        cancelAutoWalk();
       }
-
-      if (nx < 0 || ny < 0 || nx >= zone.width || ny >= zone.height) {
-        setPlayer((p) => ({ ...p, facing: facingDir }));
-        return;
-      }
-
-      const portal = zone.portals.find((pt) => pt.x === nx && pt.y === ny);
-      if (portal) {
-        const missingFlag =
-          portal.requiredFlag && !player.story.flags.includes(portal.requiredFlag);
-        const missingFrags =
-          portal.requiredFragments && countFragments(player.story) < portal.requiredFragments;
-        const missingClues =
-          portal.requiredClues && player.story.clues.length < portal.requiredClues;
-        if (missingFlag || missingFrags || missingClues) {
-          nativeFeedback.miss();
-          setPlayer((p) => ({ ...p, facing: facingDir }));
-          setStatusBanner(portal.lockedMessage ?? 'Caminho selado! Investigue pistas e enigmas.');
-          return;
-        }
-        enterZone(portal.targetZone, portal.targetX, portal.targetY);
-        return;
-      }
-
-      const entityAtTarget = findEntityAt(nx, ny);
-      if (entityAtTarget) {
-        setPlayer((p) => ({ ...p, facing: facingDir }));
-        interactWithEntity(entityAtTarget);
-        return;
-      }
-
-      const targetTile = zone.tiles[ny][nx];
-      if (BLOCKING_TILES.has(targetTile)) {
-        setPlayer((p) => ({ ...p, facing: facingDir }));
-        return;
-      }
-
-      nativeFeedback.step();
-      setWalkStep((s) => (s + 1) % 4);
-      setPlayer((prev) => ({ ...prev, x: nx, y: ny, facing: facingDir }));
-
-      if (zone.dangerTier > 0 && ENCOUNTER_TILES.has(targetTile)) {
-        stepsSinceEncounterRef.current += 1;
-        const steps = stepsSinceEncounterRef.current;
-        if (steps >= zone.graceSteps) {
-          const pityBoost = steps > 14 ? (steps - 14) * 0.016 : 0;
-          const omenMult =
-            omen.tier === 'cursed' ? 1.18 : omen.tier === 'blessed' ? 0.88 : 1.0;
-          const effectiveRate = Math.min(0.24, zone.encounterRate * omenMult + pityBoost);
-          if (Math.random() < effectiveRate) {
-            const picked = pickWeightedEncounter(zone, omen.tier);
-            if (picked) {
-              startCombat(picked.id, undefined, picked.encounterRarity === 'rare');
-            }
-          }
-        }
-      }
+      executeStep(dir);
     },
-    [
-      screen,
-      townModal,
-      eventModal,
-      activeDialogue,
-      activePuzzle,
-      player.x,
-      player.y,
-      player.defeatedBosses,
-      player.story,
-      zone,
-      omen,
-      enterZone,
-      interactWithEntity,
-      startCombat,
-    ]
+    [cancelAutoWalk, executeStep]
   );
+
+  const advanceAutoWalk = useCallback(() => {
+    const next = autoWalkQueueRef.current.shift();
+    if (!next) {
+      cancelAutoWalk();
+      return;
+    }
+    const moved = executeStep(next);
+    if (!moved || autoWalkQueueRef.current.length === 0) {
+      cancelAutoWalk();
+      return;
+    }
+    autoWalkTimerRef.current = setTimeout(advanceAutoWalk, STEP_DURATION_MS);
+  }, [cancelAutoWalk, executeStep]);
 
   const handleTileTap = useCallback(
     (tx: number, ty: number) => {
-      const dx = tx - player.x;
-      const dy = ty - player.y;
-      if (dx === 0 && dy === 0) {
-        handleInteractAction();
+      const st = moveStateRef.current;
+      if (st.screen !== 'PLAYING' || st.townModal || st.eventModal || st.activeDialogue || st.activePuzzle) {
         return;
       }
-      const absX = Math.abs(dx);
-      const absY = Math.abs(dy);
-      if (absX > 0 && absY > 0 && absX <= absY * 2 && absY <= absX * 2) {
-        movePlayer(`${dy > 0 ? 'down' : 'up'}-${dx > 0 ? 'right' : 'left'}` as MoveDirection);
-      } else if (absX >= absY) {
-        movePlayer(dx > 0 ? 'right' : 'left');
-      } else {
-        movePlayer(dy > 0 ? 'down' : 'up');
+      cancelAutoWalk();
+
+      const dx = tx - st.player.x;
+      const dy = ty - st.player.y;
+      if (dx === 0 && dy === 0) {
+        st.handleInteractAction();
+        return;
       }
+
+      const path = findWalkPath(
+        st.zone,
+        st.player.x,
+        st.player.y,
+        tx,
+        ty,
+        st.player.defeatedBosses
+      );
+
+      if (path.length === 0) {
+        // Fallback single directional nudge if destination itself is blocked
+        const absX = Math.abs(dx);
+        const absY = Math.abs(dy);
+        if (absX > 0 && absY > 0 && absX <= absY * 2 && absY <= absX * 2) {
+          executeStep(`${dy > 0 ? 'down' : 'up'}-${dx > 0 ? 'right' : 'left'}` as MoveDirection);
+        } else if (absX >= absY) {
+          executeStep(dx > 0 ? 'right' : 'left');
+        } else {
+          executeStep(dy > 0 ? 'down' : 'up');
+        }
+        return;
+      }
+
+      setTapTarget({ x: tx, y: ty });
+      autoWalkQueueRef.current = path;
+      advanceAutoWalk();
     },
-    [player.x, player.y, movePlayer, handleInteractAction]
+    [cancelAutoWalk, executeStep, advanceAutoWalk]
   );
 
   // --- D&D Event Check ---
@@ -1536,7 +1779,16 @@ function ThaisgardNativeGame() {
         <Pressable onPress={toggleOrientation} style={styles.topBtn}>
           <Text style={styles.topBtnText}>{isLandscape ? 'Em pé' : 'Deitado'}</Text>
         </Pressable>
-        <Pressable onPress={() => setScreen('TITLE_MENU')} style={styles.topBtn}>
+        <Pressable
+          onPress={() => {
+            if (latestBundleRef.current) {
+              setSavedBundle(latestBundleRef.current);
+              AsyncStorage.setItem(SAVE_KEY, JSON.stringify(latestBundleRef.current)).catch(() => {});
+            }
+            setScreen('TITLE_MENU');
+          }}
+          style={styles.topBtn}
+        >
           <Text style={styles.topBtnText}>Menu</Text>
         </Pressable>
       </View>
@@ -1569,6 +1821,7 @@ function ThaisgardNativeGame() {
               player={player}
               walkStep={walkStep}
               onTileTap={handleTileTap}
+              tapTarget={tapTarget}
               compactLandscape
             />
             <Text style={styles.landscapeStatus} numberOfLines={1}>
@@ -1608,6 +1861,7 @@ function ThaisgardNativeGame() {
             player={player}
             walkStep={walkStep}
             onTileTap={handleTileTap}
+            tapTarget={tapTarget}
           />
 
           {/* Status Message Strip */}

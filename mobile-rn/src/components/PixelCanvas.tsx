@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import { StyleSheet, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import type { Direction, TileType, VocationId } from '../../../src/types/game';
 import {
@@ -21,6 +22,12 @@ interface RecordedRect {
   h: number;
   color: string;
 }
+
+// Persistent sprite caches so walking & entity rendering never recompute SVG paths in JS
+const heroPathCache = new Map<string, SvgPathBatch[]>();
+const entityPathCache = new Map<string, SvgPathBatch[]>();
+const portraitPathCache = new Map<string, SvgPathBatch[]>();
+const tileMapCache = new Map<string, [SvgPathBatch[], SvgPathBatch[]]>();
 
 function parseColor(color: string): { fill: string; fillOpacity?: number } {
   const m = color.match(
@@ -86,7 +93,7 @@ function rectsToSequentialPaths(rects: RecordedRect[]): SvgPathBatch[] {
  * Exact z-layered batcher for multi-tile maps:
  * Because tiles occupy disjoint 16x16 regions, assigning an exact per-tile
  * overlap depth allows merging all tiles across the entire 28x20 map into
- * ~60-90 SVG <Path> elements with 100% exact painter's order!
+ * ~60-90 SVG <Path> elements with 100% exact painter's order.
  */
 export function bakeTileMapPaths(
   tiles: TileType[][],
@@ -156,6 +163,39 @@ export function bakeTileMapPaths(
   return batches;
 }
 
+function getHeroPaths(vocation: VocationId, facing: Direction, walkStep: number): SvgPathBatch[] {
+  const key = `${vocation}_${facing}_${walkStep % 4}`;
+  const cached = heroPathCache.get(key);
+  if (cached) return cached;
+  const { ctx, rects } = createCanvasRecorder();
+  drawHero(ctx, 0, 0, 16, vocation, facing, walkStep % 4);
+  const built = rectsToSequentialPaths(rects);
+  heroPathCache.set(key, built);
+  return built;
+}
+
+function getEntityPaths(spriteKey: string, bobFrame: number, used: boolean): SvgPathBatch[] {
+  const key = `${spriteKey}_${bobFrame}_${used ? 1 : 0}`;
+  const cached = entityPathCache.get(key);
+  if (cached) return cached;
+  const { ctx, rects } = createCanvasRecorder();
+  drawEntitySprite(ctx, spriteKey, 0, 0, 16, bobFrame, used);
+  const built = rectsToSequentialPaths(rects);
+  entityPathCache.set(key, built);
+  return built;
+}
+
+function getPortraitPaths(portraitKey: string, vocation?: VocationId): SvgPathBatch[] {
+  const key = `${portraitKey}_${vocation ?? 'none'}`;
+  const cached = portraitPathCache.get(key);
+  if (cached) return cached;
+  const { ctx, rects } = createCanvasRecorder();
+  drawPortrait(ctx, portraitKey, 64, vocation);
+  const built = rectsToSequentialPaths(rects);
+  portraitPathCache.set(key, built);
+  return built;
+}
+
 interface HeroSpriteProps {
   vocation: VocationId;
   facing?: Direction;
@@ -165,11 +205,10 @@ interface HeroSpriteProps {
 
 export const HeroPixelSprite: React.FC<HeroSpriteProps> = React.memo(
   ({ vocation, facing = 'down', walkStep = 0, size }) => {
-    const paths = useMemo(() => {
-      const { ctx, rects } = createCanvasRecorder();
-      drawHero(ctx, 0, 0, 16, vocation, facing, walkStep);
-      return rectsToSequentialPaths(rects);
-    }, [vocation, facing, walkStep]);
+    const paths = useMemo(
+      () => getHeroPaths(vocation, facing, walkStep),
+      [vocation, facing, walkStep]
+    );
 
     return (
       <Svg width={size} height={size} viewBox="0 0 16 16">
@@ -191,11 +230,10 @@ interface EntitySpriteProps {
 export const EntityPixelSprite: React.FC<EntitySpriteProps> = React.memo(
   ({ spriteKey, size, frame = 0, used = false }) => {
     const bobFrame = Math.floor(frame / 20) % 2 === 0 ? 0 : 20;
-    const paths = useMemo(() => {
-      const { ctx, rects } = createCanvasRecorder();
-      drawEntitySprite(ctx, spriteKey, 0, 0, 16, bobFrame, used);
-      return rectsToSequentialPaths(rects);
-    }, [spriteKey, bobFrame, used]);
+    const paths = useMemo(
+      () => getEntityPaths(spriteKey, bobFrame, used),
+      [spriteKey, bobFrame, used]
+    );
 
     return (
       <Svg width={size} height={size} viewBox="0 0 16 16">
@@ -215,11 +253,10 @@ interface PortraitSpriteProps {
 
 export const PortraitPixelSprite: React.FC<PortraitSpriteProps> = React.memo(
   ({ portraitKey, vocation, size }) => {
-    const paths = useMemo(() => {
-      const { ctx, rects } = createCanvasRecorder();
-      drawPortrait(ctx, portraitKey, 64, vocation);
-      return rectsToSequentialPaths(rects);
-    }, [portraitKey, vocation]);
+    const paths = useMemo(
+      () => getPortraitPaths(portraitKey, vocation),
+      [portraitKey, vocation]
+    );
 
     return (
       <Svg width={size} height={size} viewBox="0 0 64 64">
@@ -238,27 +275,57 @@ interface BakedTileLayerProps {
   animParity: number;
 }
 
+/**
+ * Dual-frame GPU-backed tilemap layer:
+ * Pre-bakes both ambient animation frames ONCE per zone and caches them in GPU
+ * hardware textures so toggling water/grass animation & panning the camera
+ * takes ~0ms on the JS thread with zero SVG re-rasterization.
+ */
 export const BakedTileLayer: React.FC<BakedTileLayerProps> = React.memo(
   ({ zoneId, tiles, tileRenderSize, animParity }) => {
     const mapW = tiles[0]?.length ?? 28;
     const mapH = tiles.length;
-    const frame = animParity === 0 ? 0 : 26;
+    const pixelW = mapW * tileRenderSize;
+    const pixelH = mapH * tileRenderSize;
 
-    const paths = useMemo(
-      () => bakeTileMapPaths(tiles, frame),
-      [zoneId, tiles, frame]
-    );
+    const [pathsA, pathsB] = useMemo(() => {
+      const cached = tileMapCache.get(zoneId);
+      if (cached) return cached;
+      const pair: [SvgPathBatch[], SvgPathBatch[]] = [
+        bakeTileMapPaths(tiles, 0),
+        bakeTileMapPaths(tiles, 26),
+      ];
+      tileMapCache.set(zoneId, pair);
+      return pair;
+    }, [zoneId, tiles]);
+
+    const viewBox = `0 0 ${mapW * 16} ${mapH * 16}`;
 
     return (
-      <Svg
-        width={mapW * tileRenderSize}
-        height={mapH * tileRenderSize}
-        viewBox={`0 0 ${mapW * 16} ${mapH * 16}`}
-      >
-        {paths.map((p, idx) => (
-          <Path key={idx} d={p.d} fill={p.fill} fillOpacity={p.fillOpacity} />
-        ))}
-      </Svg>
+      <View style={{ width: pixelW, height: pixelH }}>
+        <View
+          renderToHardwareTextureAndroid
+          shouldRasterizeIOS
+          style={[StyleSheet.absoluteFill, { opacity: animParity === 0 ? 1 : 0 }]}
+        >
+          <Svg width={pixelW} height={pixelH} viewBox={viewBox}>
+            {pathsA.map((p, idx) => (
+              <Path key={idx} d={p.d} fill={p.fill} fillOpacity={p.fillOpacity} />
+            ))}
+          </Svg>
+        </View>
+        <View
+          renderToHardwareTextureAndroid
+          shouldRasterizeIOS
+          style={[StyleSheet.absoluteFill, { opacity: animParity === 1 ? 1 : 0 }]}
+        >
+          <Svg width={pixelW} height={pixelH} viewBox={viewBox}>
+            {pathsB.map((p, idx) => (
+              <Path key={idx} d={p.d} fill={p.fill} fillOpacity={p.fillOpacity} />
+            ))}
+          </Svg>
+        </View>
+      </View>
     );
   }
 );
