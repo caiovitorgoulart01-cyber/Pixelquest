@@ -291,11 +291,13 @@ export const WorldMapView: React.FC<WorldMapViewProps> = React.memo(
           {/* Portal markers & lock indicators */}
           {portalElements}
 
-          {/* World Entities (NPCs, Clues, Puzzles, Chests, Shrines, Elites, Bosses) */}
+          {/* World Entities (NPCs, Clues, Puzzles, Chests, Shrines, Revealed Elites & Bosses) */}
           {zone.entities.map((ent) => {
+            const isMonster = ent.kind === 'boss' || ent.kind === 'elite';
             if (
-              (ent.kind === 'boss' || ent.kind === 'elite') &&
-              player.defeatedBosses.includes(ent.id)
+              isMonster &&
+              (player.defeatedBosses.includes(ent.id) ||
+                !player.story.flags.includes(`revealed_${ent.id}`))
             ) {
               return null;
             }

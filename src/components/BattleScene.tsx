@@ -1,9 +1,24 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Shield, Swords, Sparkles, FlaskConical, Footprints, Flame } from 'lucide-react';
+import React, { useEffect, useRef } from 'react';
+import { Flame } from 'lucide-react';
 import type { CombatState, PlayerState, SkillDefinition, ZoneId, ZoneOmen } from '../types/game';
 import { VOCATIONS, computeDerivedStats } from '../engine/dnd';
 import { drawEntitySprite, drawHero } from '../engine/pixelArt';
 import { RARITY_META, formatItemStats } from '../engine/loot';
+
+export type CombatMenuMode = 'root' | 'skills' | 'items';
+export type CombatConsumableKey = 'healthPotion' | 'manaPotion' | 'suddenDeathRune' | 'antidote';
+
+export const COMBAT_CONSUMABLES: {
+  key: CombatConsumableKey;
+  label: string;
+  desc: string;
+  colorClass: string;
+}[] = [
+  { key: 'healthPotion', label: 'Poção Vida', desc: '+35%+18 HP', colorClass: 'text-rose-300' },
+  { key: 'manaPotion', label: 'Poção Mana', desc: '+45%+14 MP', colorClass: 'text-sky-300' },
+  { key: 'suddenDeathRune', label: 'Runa SD', desc: '3d10+Nv dano', colorClass: 'text-violet-300' },
+  { key: 'antidote', label: 'Antídoto', desc: 'Cura veneno', colorClass: 'text-emerald-300' },
+];
 
 interface BattleSceneProps {
   player: PlayerState;
@@ -11,11 +26,10 @@ interface BattleSceneProps {
   zoneId: ZoneId;
   omen: ZoneOmen;
   compactLandscape?: boolean;
-  onBasicAttack: () => void;
-  onUseSkill: (skill: SkillDefinition) => void;
-  onUseConsumable: (type: 'healthPotion' | 'manaPotion' | 'suddenDeathRune' | 'antidote') => void;
-  onDefend: () => void;
-  onFlee: () => void;
+  menuMode: CombatMenuMode;
+  cursorIndex: number;
+  onSelectSkillDirect?: (skill: SkillDefinition, index: number) => void;
+  onSelectConsumableDirect?: (type: CombatConsumableKey, index: number) => void;
   onFinishCombat: () => void;
 }
 
@@ -36,14 +50,12 @@ export const BattleScene: React.FC<BattleSceneProps> = ({
   zoneId,
   omen,
   compactLandscape = false,
-  onBasicAttack,
-  onUseSkill,
-  onUseConsumable,
-  onDefend,
-  onFlee,
+  menuMode,
+  cursorIndex,
+  onSelectSkillDirect,
+  onSelectConsumableDirect,
   onFinishCombat,
 }) => {
-  const [actionTab, setActionTab] = useState<'skills' | 'bag'>('skills');
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const derived = computeDerivedStats(player);
   const voc = VOCATIONS[player.vocation];
@@ -77,7 +89,6 @@ export const BattleScene: React.FC<BattleSceneProps> = ({
 
       // Biome-specific crisp GBC pixel scenery on the horizon
       if (zId === 'bosque' || zId === 'vila') {
-        // Distant moon/clouds + outlined forest silhouettes
         ctx.fillStyle = '#fef9c3';
         ctx.fillRect(42, 22, 20, 20);
         ctx.fillStyle = '#0d1117';
@@ -90,14 +101,12 @@ export const BattleScene: React.FC<BattleSceneProps> = ({
           ctx.fillStyle = '#0d1117';
         }
       } else if (zId === 'cripta') {
-        // Stone arches & flickering pixel wall torches
         const flick = Math.floor(frame / 8) % 2;
         for (let ax = 20; ax < 460; ax += 96) {
           ctx.fillStyle = '#0d1117';
           ctx.fillRect(ax, 30, 24, 104);
           ctx.fillStyle = '#2e3545';
           ctx.fillRect(ax + 3, 33, 18, 98);
-          // Torch
           ctx.fillStyle = '#0d1117';
           ctx.fillRect(ax + 44, 52, 12, 24);
           ctx.fillStyle = '#ea580c';
@@ -106,7 +115,6 @@ export const BattleScene: React.FC<BattleSceneProps> = ({
           ctx.fillRect(ax + 48, 56 - flick, 4, 6);
         }
       } else if (zId === 'pantano') {
-        // Misty moon + dead swamp silhouettes
         ctx.fillStyle = '#a7f3d0';
         ctx.fillRect(380, 18, 22, 22);
         for (let sx = 12; sx < 470; sx += 72) {
@@ -117,7 +125,6 @@ export const BattleScene: React.FC<BattleSceneProps> = ({
           ctx.fillRect(sx + 12, 76, 8, 56);
         }
       } else if (zId === 'ruinas') {
-        // Starry sky + broken marble astronomical columns
         ctx.fillStyle = '#e0f2fe';
         for (let sx = 18; sx < 465; sx += 54) {
           ctx.fillRect(sx, 14 + ((sx * 7) % 34), 3, 3);
@@ -133,7 +140,6 @@ export const BattleScene: React.FC<BattleSceneProps> = ({
           ctx.fillRect(rx + 5, 51, 6, 78);
         }
       } else if (zId === 'minas') {
-        // Dwarven glowing amethyst crystal clusters
         const pulse = Math.floor(frame / 14) % 2;
         for (let mx = 14; mx < 460; mx += 76) {
           ctx.fillStyle = '#0d1117';
@@ -145,7 +151,6 @@ export const BattleScene: React.FC<BattleSceneProps> = ({
           ctx.fillRect(mx + 13, 64, 5, 42);
         }
       } else if (zId === 'santuario') {
-        // Submerged mirror temple arches & glowing blue rune orbs
         const bob = Math.round(Math.sin(frame * 0.08) * 3);
         for (let ux = 26; ux < 450; ux += 104) {
           ctx.fillStyle = '#0d1117';
@@ -156,7 +161,6 @@ export const BattleScene: React.FC<BattleSceneProps> = ({
           ctx.fillRect(ux + 46, 48 + bob, 10, 10);
         }
       } else if (zId === 'fortaleza') {
-        // Volcanic jagged peaks & lava glow horizon
         ctx.fillStyle = '#7f1d1d';
         ctx.fillRect(0, 96, 480, 38);
         ctx.fillStyle = '#ea580c';
@@ -199,7 +203,6 @@ export const BattleScene: React.FC<BattleSceneProps> = ({
 
       drawHero(ctx, heroX, heroY, 88, p.vocation, 'right', Math.floor(frame / 18) % 2);
 
-      // Shield aura visual
       if (c.playerShieldTurns > 0) {
         ctx.strokeStyle = '#38bdf8';
         ctx.lineWidth = 3;
@@ -217,7 +220,6 @@ export const BattleScene: React.FC<BattleSceneProps> = ({
         drawEntitySprite(ctx, c.enemy.spriteKey, enemyX, enemyY, enemySize, frame);
       }
 
-      // Slash / spell flash when attacking
       if (c.animState === 'player_attack') {
         ctx.fillStyle = 'rgba(250, 204, 21, 0.85)';
         ctx.fillRect(enemyX + 16, enemyY + 26, 62, 6);
@@ -240,27 +242,29 @@ export const BattleScene: React.FC<BattleSceneProps> = ({
 
   return (
     <div
-      className={
-        compactLandscape
-          ? 'grid grid-cols-[minmax(0,1.12fr)_minmax(0,1fr)] gap-2.5 w-full h-full min-h-0'
-          : 'flex flex-col gap-3 w-full'
-      }
+      className={`flex flex-col w-full min-h-0 ${
+        compactLandscape ? 'h-full gap-1.5' : 'gap-2.5'
+      }`}
     >
-      {/* Arena Header & Canvas */}
+      {/* Arena Header + Canvas + Player Vitals */}
       <div
-        className={`relative w-full rounded-xl overflow-hidden border border-slate-700 bg-[#0d1118] shadow-xl ${
-          compactLandscape ? 'flex flex-col h-full min-h-0' : ''
+        className={`relative w-full rounded-xl overflow-hidden border border-slate-700 bg-[#0d1118] shadow-xl flex flex-col ${
+          compactLandscape ? 'flex-1 min-h-0' : ''
         }`}
       >
         {/* Top Enemy HUD Bar */}
         <div
           className={`flex items-center justify-between gap-2 bg-[#151a24] border-b border-slate-800 shrink-0 ${
-            compactLandscape ? 'px-2.5 py-1.5' : 'px-3.5 py-2.5 gap-3'
+            compactLandscape ? 'px-2.5 py-1' : 'px-3 py-2'
           }`}
         >
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
-              <span className={`font-semibold text-slate-100 truncate ${compactLandscape ? 'text-xs' : 'text-sm sm:text-base'}`}>
+              <span
+                className={`font-semibold text-slate-100 truncate ${
+                  compactLandscape ? 'text-xs' : 'text-sm'
+                }`}
+              >
                 {combat.enemy.name}
               </span>
               {combat.isRareEncounter && (
@@ -272,33 +276,30 @@ export const BattleScene: React.FC<BattleSceneProps> = ({
                 Nv.{combat.enemy.level} · CA {combat.enemy.ac}
               </span>
             </div>
-            <div className="flex items-center gap-1.5 text-[11px] text-slate-400 mt-0.5 truncate">
-              <span>
-                {combat.enemy.tier === 'boss'
-                  ? 'Chefe'
-                  : combat.enemy.tier === 'elite'
-                  ? 'Elite Raro'
-                  : combat.enemy.encounterRarity === 'uncommon'
-                  ? 'Incomum'
-                  : 'Comum'}
-              </span>
-              <span>·</span>
+            <div className="flex items-center gap-1.5 text-[10px] text-slate-400 mt-0.5 truncate">
               <span className="truncate">
-                <strong className={combat.enemy.intent === 'special' ? 'text-amber-400' : 'text-slate-200'}>
+                Intenção:{' '}
+                <strong
+                  className={combat.enemy.intent === 'special' ? 'text-amber-400' : 'text-slate-200'}
+                >
                   {combat.enemy.intent === 'special' ? combat.enemy.specialName : 'Ataque Físico'}
                 </strong>
               </span>
               {combat.enemy.status.burnTurns > 0 && (
-                <span className="text-orange-400 font-medium shrink-0">Fogo({combat.enemy.status.burnTurns})</span>
+                <span className="text-orange-400 font-medium shrink-0">
+                  Fogo({combat.enemy.status.burnTurns})
+                </span>
               )}
               {combat.enemy.status.bleedTurns > 0 && (
-                <span className="text-rose-400 font-medium shrink-0">Sangue({combat.enemy.status.bleedTurns})</span>
+                <span className="text-rose-400 font-medium shrink-0">
+                  Sangue({combat.enemy.status.bleedTurns})
+                </span>
               )}
             </div>
           </div>
 
-          <div className={`${compactLandscape ? 'w-24' : 'w-32 sm:w-44'} shrink-0`}>
-            <div className="flex justify-between text-[11px] font-mono tabular-nums mb-0.5">
+          <div className={`${compactLandscape ? 'w-24' : 'w-32 sm:w-40'} shrink-0`}>
+            <div className="flex justify-between text-[10px] font-mono tabular-nums mb-0.5">
               <span className="text-rose-400 font-semibold">HP</span>
               <span className="text-slate-200">
                 {combat.enemy.hp}/{combat.enemy.maxHp}
@@ -316,7 +317,7 @@ export const BattleScene: React.FC<BattleSceneProps> = ({
         {/* Pixel Art Battle Stage */}
         <div
           className={`relative w-full bg-[#10141c] ${
-            compactLandscape ? 'flex-1 min-h-0' : 'aspect-[2/1] sm:aspect-[16/7]'
+            compactLandscape ? 'flex-1 min-h-0' : 'aspect-[16/7]'
           }`}
         >
           <canvas
@@ -333,7 +334,7 @@ export const BattleScene: React.FC<BattleSceneProps> = ({
             <div
               key={ft.id}
               className={`pointer-events-none absolute font-mono font-bold text-base sm:text-xl drop-shadow-[0_2px_2px_rgba(0,0,0,0.95)] animate-float-dmg ${
-                ft.target === 'enemy' ? 'left-[74%] top-[28%]' : 'left-[26%] top-[44%]'
+                ft.target === 'enemy' ? 'left-[74%] top-[26%]' : 'left-[26%] top-[44%]'
               } ${
                 ft.tone === 'crit'
                   ? 'text-amber-300 text-xl sm:text-2xl'
@@ -352,28 +353,26 @@ export const BattleScene: React.FC<BattleSceneProps> = ({
             </div>
           ))}
 
-          {/* Round & Omen subtle strip inside top-left */}
-          <div className="absolute top-2 left-2.5 px-2 py-1 bg-slate-950/75 border border-slate-800 rounded text-[11px] font-mono tabular-nums text-slate-300">
-            Turno {combat.round} · {omen.title} (d20: {omen.roll})
+          {/* Round & Omen strip */}
+          <div className="absolute top-1.5 left-2 px-2 py-0.5 bg-slate-950/75 border border-slate-800 rounded text-[10px] font-mono tabular-nums text-slate-300">
+            T{combat.round} · {omen.title} (d20:{omen.roll})
           </div>
         </div>
 
         {/* Player Combat Bar */}
         <div
-          className={`grid bg-[#151a24] border-t border-slate-800 shrink-0 ${
-            compactLandscape
-              ? 'grid-cols-3 gap-2 px-2.5 py-1.5'
-              : 'grid-cols-1 sm:grid-cols-3 gap-2.5 px-3.5 py-2.5'
+          className={`grid grid-cols-3 gap-2 bg-[#151a24] border-t border-slate-800 shrink-0 ${
+            compactLandscape ? 'px-2.5 py-1' : 'px-3 py-2'
           }`}
         >
           <div>
-            <div className="flex justify-between text-[11px] font-mono tabular-nums mb-0.5">
-              <span className="text-rose-400 font-semibold truncate">{compactLandscape ? 'HP' : `HP · ${player.name}`}</span>
+            <div className="flex justify-between text-[10px] font-mono tabular-nums mb-0.5">
+              <span className="text-rose-400 font-semibold truncate">HP</span>
               <span>
                 {player.hp}/{derived.maxHp}
               </span>
             </div>
-            <div className="h-2 bg-slate-800 rounded-sm overflow-hidden border border-slate-700">
+            <div className="h-1.5 bg-slate-800 rounded-sm overflow-hidden border border-slate-700">
               <div
                 className="h-full bg-rose-500 transition-all duration-200"
                 style={{ width: `${playerHpPct}%` }}
@@ -382,13 +381,13 @@ export const BattleScene: React.FC<BattleSceneProps> = ({
           </div>
 
           <div>
-            <div className="flex justify-between text-[11px] font-mono tabular-nums mb-0.5">
-              <span className="text-sky-400 font-semibold">{compactLandscape ? 'MP' : 'MP · Mana'}</span>
+            <div className="flex justify-between text-[10px] font-mono tabular-nums mb-0.5">
+              <span className="text-sky-400 font-semibold">MP</span>
               <span>
                 {player.mp}/{derived.maxMp}
               </span>
             </div>
-            <div className="h-2 bg-slate-800 rounded-sm overflow-hidden border border-slate-700">
+            <div className="h-1.5 bg-slate-800 rounded-sm overflow-hidden border border-slate-700">
               <div
                 className="h-full bg-sky-500 transition-all duration-200"
                 style={{ width: `${playerMpPct}%` }}
@@ -396,257 +395,181 @@ export const BattleScene: React.FC<BattleSceneProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center justify-end gap-2 text-[11px] font-mono tabular-nums">
+          <div className="flex items-center justify-end gap-2 text-[10px] font-mono tabular-nums">
             <div className="flex items-center gap-1">
-              <Flame className={`w-3.5 h-3.5 ${combat.combo >= 3 ? 'text-amber-400' : 'text-slate-500'}`} />
+              <Flame
+                className={`w-3.5 h-3.5 ${combat.combo >= 3 ? 'text-amber-400' : 'text-slate-500'}`}
+              />
               <span className={combat.combo >= 3 ? 'text-amber-300 font-bold' : 'text-slate-300'}>
                 {combat.combo}/3
               </span>
             </div>
             <span className="text-slate-400">
-              CA {derived.ac + (combat.playerDefending ? 3 : 0) + (combat.playerShieldTurns > 0 ? 4 : 0)}
+              CA{' '}
+              {derived.ac +
+                (combat.playerDefending ? 3 : 0) +
+                (combat.playerShieldTurns > 0 ? 4 : 0)}
             </span>
           </div>
         </div>
       </div>
 
-      {/* Right Column in Landscape / Below Arena in Portrait */}
+      {/* Battle Narrative Feed */}
       <div
-        className={
-          compactLandscape
-            ? 'flex flex-col gap-2 h-full min-h-0 overflow-y-auto pr-0.5'
-            : 'flex flex-col gap-3'
-        }
+        className={`rounded-lg bg-[#161b26] border border-slate-800 text-slate-200 flex items-center justify-between gap-2 shrink-0 ${
+          compactLandscape ? 'px-2.5 py-1 text-[11px]' : 'px-3 py-2 text-xs sm:text-sm'
+        }`}
       >
-        {/* Battle Narrative Feed */}
+        <span className="leading-snug truncate">{combat.lastActionText}</span>
+        {combat.turn === 'enemy' && (
+          <span className="text-[11px] font-mono text-amber-400 whitespace-nowrap shrink-0">
+            Inimigo...
+          </span>
+        )}
+      </div>
+
+      {/* Gamepad-Driven Combat Panel: Victory / Root Legend / 2x2 Skills / 2x2 Items */}
+      {combat.turn === 'victory' && combat.rewards ? (
         <div
-          className={`rounded-lg bg-[#161b26] border border-slate-800 text-slate-200 flex items-center justify-between gap-2 shrink-0 ${
-            compactLandscape ? 'px-2.5 py-1.5 text-xs min-h-[38px]' : 'px-3.5 py-2.5 text-sm min-h-[48px]'
+          className={`rounded-xl bg-[#161c28] border border-amber-500/50 shrink-0 ${
+            compactLandscape ? 'p-2 space-y-1' : 'p-3 space-y-2'
           }`}
         >
-          <span className="leading-snug">{combat.lastActionText}</span>
-          {combat.turn === 'enemy' && (
-            <span className="text-[11px] font-mono text-amber-400 whitespace-nowrap shrink-0">
-              Inimigo...
-            </span>
-          )}
-        </div>
-
-      {/* Victory Summary OR Action Deck */}
-      {combat.turn === 'victory' && combat.rewards ? (
-        <div className="p-4 rounded-xl bg-[#161c28] border border-amber-500/40 space-y-3">
           <div className="flex items-center justify-between gap-2">
-            <div>
-              <h3 className="text-base font-bold text-amber-300">Vitória em Combate!</h3>
-              <p className="text-xs text-slate-400 mt-0.5">
-                +{combat.rewards.xp} XP · +{combat.rewards.gold} Ouro
+            <div className="min-w-0">
+              <div className="text-xs sm:text-sm font-bold text-amber-300">
+                Vitória! +{combat.rewards.xp} XP · +{combat.rewards.gold} gp
                 {combat.rewards.leveledUp && (
-                  <span className="text-emerald-400 font-semibold">
-                    {' '}· Subiu para o Nível {combat.rewards.newLevel}! (+2 Pontos de Atributo)
-                  </span>
+                  <span className="text-emerald-400"> · Nv.{combat.rewards.newLevel}!</span>
                 )}
-              </p>
+              </div>
+              {combat.rewards.loot && (
+                <div className="text-[11px] text-slate-300 truncate mt-0.5">
+                  <span className={RARITY_META[combat.rewards.loot.rarity].colorClass}>
+                    {combat.rewards.loot.name}
+                  </span>{' '}
+                  <span className="font-mono text-slate-400">
+                    ({formatItemStats(combat.rewards.loot.stats).join(' · ') || 'Equipamento'})
+                  </span>
+                </div>
+              )}
             </div>
-          </div>
-
-          {combat.rewards.loot ? (
-            <div
-              className={`p-3 rounded-lg border ${RARITY_META[combat.rewards.loot.rarity].borderClass} ${RARITY_META[combat.rewards.loot.rarity].bgClass}`}
+            <button
+              type="button"
+              onClick={onFinishCombat}
+              className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-mono font-bold text-xs shrink-0 cursor-pointer"
             >
-              <div className="flex items-center justify-between gap-2">
-                <span className={`font-semibold text-sm ${RARITY_META[combat.rewards.loot.rarity].colorClass}`}>
-                  {combat.rewards.loot.name}
-                </span>
-                <span className="text-xs font-mono text-slate-400 shrink-0">
-                  {RARITY_META[combat.rewards.loot.rarity].label}
-                </span>
-              </div>
-              <div className="text-xs text-slate-300 font-mono mt-1">
-                {formatItemStats(combat.rewards.loot.stats).join(' · ') || 'Equipamento básico'}
-              </div>
-              <p className="text-xs text-slate-400 mt-1">
-                {combat.rewards.loot.sourceMonster
-                  ? `Espólio de ${combat.rewards.loot.sourceMonster} · Adicionado à Mochila.`
-                  : 'Adicionado automaticamente à sua Mochila.'}
-              </p>
-            </div>
-          ) : (
-            <p className="text-xs text-slate-400">O monstro deixou apenas moedas de ouro.</p>
-          )}
+              [A] Continuar
+            </button>
+          </div>
+        </div>
+      ) : menuMode === 'skills' ? (
+        <div className="rounded-xl bg-[#141a26] border border-sky-500/40 p-2 shrink-0 space-y-1.5">
+          <div className="flex items-center justify-between text-[10px] font-mono text-sky-300 px-0.5">
+            <span>MAGIAS ({voc.name}) — Analógico seleciona</span>
+            <span className="text-amber-300">[A] Usar · [B] Voltar</span>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            {voc.skills.slice(0, 4).map((skill, idx) => {
+              const cd = combat.cooldowns[skill.id] ?? 0;
+              const lacksMp = player.mp < skill.mpCost;
+              const lacksCombo = (skill.comboRequired ?? 0) > combat.combo;
+              const disabled = !isPlayerTurn || cd > 0 || lacksMp || lacksCombo;
+              const selected = cursorIndex === idx;
 
-          <button
-            type="button"
-            onClick={onFinishCombat}
-            className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 active:scale-[0.99] text-slate-950 font-bold text-sm transition-all cursor-pointer whitespace-nowrap"
-          >
-            Continuar Exploração
-          </button>
+              return (
+                <button
+                  key={skill.id}
+                  type="button"
+                  onClick={() => onSelectSkillDirect?.(skill, idx)}
+                  className={`px-2.5 py-1.5 rounded-lg border text-left transition-all cursor-pointer ${
+                    selected
+                      ? 'bg-amber-500/20 border-amber-400 shadow-[0_0_10px_rgba(251,191,36,0.28)]'
+                      : 'bg-[#1a202d] border-slate-700/80'
+                  } ${disabled ? 'opacity-50' : ''}`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-semibold text-xs text-slate-100 truncate">
+                      {selected ? '▸ ' : ''}
+                      {skill.name}
+                    </span>
+                    <span className="text-[10px] font-mono tabular-nums text-sky-400 shrink-0">
+                      {cd > 0 ? `CD ${cd}t` : `${skill.mpCost}MP`}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[10px] text-slate-400 truncate mt-0.5">
+                    <span className="truncate">{skill.tibiaIncantation}</span>
+                    {skill.comboRequired && (
+                      <span className="text-amber-400 font-mono shrink-0">
+                        {combat.combo}/{skill.comboRequired}
+                      </span>
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : menuMode === 'items' ? (
+        <div className="rounded-xl bg-[#141a26] border border-rose-500/40 p-2 shrink-0 space-y-1.5">
+          <div className="flex items-center justify-between text-[10px] font-mono text-rose-300 px-0.5">
+            <span>ITENS — Analógico seleciona</span>
+            <span className="text-amber-300">[A] Usar · [B] Voltar</span>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            {COMBAT_CONSUMABLES.map((item, idx) => {
+              const count = player.consumables[item.key];
+              const disabled = !isPlayerTurn || count <= 0;
+              const selected = cursorIndex === idx;
+
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => onSelectConsumableDirect?.(item.key, idx)}
+                  className={`px-2.5 py-1.5 rounded-lg border text-left transition-all cursor-pointer ${
+                    selected
+                      ? 'bg-amber-500/20 border-amber-400 shadow-[0_0_10px_rgba(251,191,36,0.28)]'
+                      : 'bg-[#1a202d] border-slate-700/80'
+                  } ${disabled ? 'opacity-45' : ''}`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className={`font-semibold text-xs truncate ${item.colorClass}`}>
+                      {selected ? '▸ ' : ''}
+                      {item.label}
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-200 shrink-0">×{count}</span>
+                  </div>
+                  <div className="text-[10px] text-slate-400 truncate mt-0.5">{item.desc}</div>
+                </button>
+              );
+            })}
+          </div>
         </div>
       ) : (
-        <div className="space-y-2.5">
-          {/* Action Deck Mode Tabs + Primary Actions */}
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              disabled={!isPlayerTurn}
-              onClick={onBasicAttack}
-              className="min-h-[52px] px-3 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-45 active:scale-[0.98] text-slate-950 font-bold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer touch-manipulation"
-            >
-              <Swords className="w-4 h-4 shrink-0" />
-              <span className="truncate">Atacar (d20 {derived.atkBonus >= 0 ? `+${derived.atkBonus}` : derived.atkBonus})</span>
-            </button>
-
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                disabled={!isPlayerTurn}
-                onClick={onDefend}
-                className="min-h-[52px] px-2.5 py-2 rounded-xl bg-[#1c2331] hover:bg-[#252e40] disabled:opacity-45 border border-slate-700 text-slate-100 font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer touch-manipulation"
-              >
-                <Shield className="w-4 h-4 text-sky-400 shrink-0" />
-                <span>Defender</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={!isPlayerTurn}
-                onClick={onFlee}
-                className="min-h-[52px] px-2.5 py-2 rounded-xl bg-[#1c2331] hover:bg-[#252e40] disabled:opacity-45 border border-slate-700 text-slate-200 font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer touch-manipulation"
-              >
-                <Footprints className="w-4 h-4 text-slate-400 shrink-0" />
-                <span>Fugir</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Segmented Toggle: Magias/Habilidades vs Poções/Runas */}
-          <div className="grid grid-cols-2 gap-1 p-1 bg-[#141822] rounded-lg border border-slate-800">
-            <button
-              type="button"
-              onClick={() => setActionTab('skills')}
-              className={`min-h-[40px] rounded-md text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer touch-manipulation ${
-                actionTab === 'skills'
-                  ? 'bg-[#232b3b] text-amber-300'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Sparkles className="w-4 h-4 shrink-0" />
-              <span>Magias ({voc.name})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActionTab('bag')}
-              className={`min-h-[40px] rounded-md text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer touch-manipulation ${
-                actionTab === 'bag'
-                  ? 'bg-[#232b3b] text-emerald-300'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <FlaskConical className="w-4 h-4 shrink-0" />
-              <span>Poções e Runas</span>
-            </button>
-          </div>
-
-          {actionTab === 'skills' ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {voc.skills.map((skill) => {
-                const cd = combat.cooldowns[skill.id] ?? 0;
-                const lacksMp = player.mp < skill.mpCost;
-                const lacksCombo = (skill.comboRequired ?? 0) > combat.combo;
-                const disabled = !isPlayerTurn || cd > 0 || lacksMp || lacksCombo;
-
-                return (
-                  <button
-                    key={skill.id}
-                    type="button"
-                    disabled={disabled}
-                    onClick={() => onUseSkill(skill)}
-                    className={`min-h-[58px] px-3 py-2.5 rounded-xl border text-left transition-all cursor-pointer touch-manipulation ${
-                      disabled
-                        ? 'bg-[#141821] border-slate-800/80 opacity-50 cursor-not-allowed'
-                        : skill.comboRequired
-                        ? 'bg-amber-950/40 border-amber-500/60 hover:bg-amber-900/40'
-                        : 'bg-[#1a202d] border-slate-700/80 hover:border-amber-400/60 hover:bg-[#222a3a]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-sm text-slate-100 truncate">
-                        {skill.name}
-                      </span>
-                      <span className="text-xs font-mono tabular-nums text-sky-400 shrink-0">
-                        {cd > 0 ? `Recarga ${cd}t` : `${skill.mpCost} MP`}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400 mt-0.5">
-                      <span className="truncate">{skill.tibiaIncantation}</span>
-                      {skill.comboRequired && (
-                        <span className="text-amber-400 font-mono shrink-0">
-                          Combo {combat.combo}/{skill.comboRequired}
-                        </span>
-                      )}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                disabled={!isPlayerTurn || player.consumables.healthPotion <= 0}
-                onClick={() => onUseConsumable('healthPotion')}
-                className="min-h-[56px] px-3 py-2 rounded-xl bg-[#1a202d] hover:bg-[#222a3a] disabled:opacity-45 border border-slate-700 text-left transition-colors cursor-pointer touch-manipulation"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-semibold text-rose-300">Poção de Vida</span>
-                  <span className="text-xs font-mono text-slate-300">×{player.consumables.healthPotion}</span>
-                </div>
-                <p className="text-[11px] text-slate-400 mt-0.5">Recupera 35% + 18 HP</p>
-              </button>
-
-              <button
-                type="button"
-                disabled={!isPlayerTurn || player.consumables.manaPotion <= 0}
-                onClick={() => onUseConsumable('manaPotion')}
-                className="min-h-[56px] px-3 py-2 rounded-xl bg-[#1a202d] hover:bg-[#222a3a] disabled:opacity-45 border border-slate-700 text-left transition-colors cursor-pointer touch-manipulation"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-semibold text-sky-300">Poção de Mana</span>
-                  <span className="text-xs font-mono text-slate-300">×{player.consumables.manaPotion}</span>
-                </div>
-                <p className="text-[11px] text-slate-400 mt-0.5">Recupera 45% + 14 MP</p>
-              </button>
-
-              <button
-                type="button"
-                disabled={!isPlayerTurn || player.consumables.suddenDeathRune <= 0}
-                onClick={() => onUseConsumable('suddenDeathRune')}
-                className="min-h-[56px] px-3 py-2 rounded-xl bg-[#1a202d] hover:bg-[#222a3a] disabled:opacity-45 border border-slate-700 text-left transition-colors cursor-pointer touch-manipulation"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-semibold text-violet-300">Runa SD</span>
-                  <span className="text-xs font-mono text-slate-300">×{player.consumables.suddenDeathRune}</span>
-                </div>
-                <p className="text-[11px] text-slate-400 mt-0.5">3d10 + Nível dano garantido</p>
-              </button>
-
-              <button
-                type="button"
-                disabled={!isPlayerTurn || player.consumables.antidote <= 0}
-                onClick={() => onUseConsumable('antidote')}
-                className="min-h-[56px] px-3 py-2 rounded-xl bg-[#1a202d] hover:bg-[#222a3a] disabled:opacity-45 border border-slate-700 text-left transition-colors cursor-pointer touch-manipulation"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-semibold text-emerald-300">Antídoto</span>
-                  <span className="text-xs font-mono text-slate-300">×{player.consumables.antidote}</span>
-                </div>
-                <p className="text-[11px] text-slate-400 mt-0.5">Remove veneno + 12 HP</p>
-              </button>
-            </div>
-          )}
+        <div
+          className={`rounded-xl bg-[#141a26] border border-slate-700/80 shrink-0 font-mono text-[11px] text-slate-200 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 ${
+            compactLandscape ? 'px-2.5 py-1.5' : 'px-3 py-2.5'
+          }`}
+        >
+          <span>
+            <strong className="text-amber-400">[A]</strong> ⚔ Atacar (d20
+            {derived.atkBonus >= 0 ? `+${derived.atkBonus}` : derived.atkBonus})
+          </span>
+          <span>
+            <strong className="text-sky-400">[X]</strong> ✨ Magias
+          </span>
+          <span>
+            <strong className="text-violet-400">[Y]</strong> 🛡 Defender
+          </span>
+          <span>
+            <strong className="text-rose-400">[B]</strong> 🧪 Itens
+          </span>
+          <span>
+            <strong className="text-slate-300">[SELECT]</strong> 🏃 Fugir
+          </span>
         </div>
       )}
-      </div>
     </div>
   );
 };

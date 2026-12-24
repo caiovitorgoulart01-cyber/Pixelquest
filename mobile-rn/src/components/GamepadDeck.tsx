@@ -15,10 +15,38 @@ import { STEP_DURATION_MS } from './WorldMapView';
 
 export type SheetTab = 'hero' | 'bag' | 'dice' | 'map';
 
+export interface GamepadButtonSpec {
+  subLabel: string;
+  onPress: () => void;
+  disabled?: boolean;
+  highlight?: boolean;
+  borderColor?: string;
+  bgColor?: string;
+  letterColor?: string;
+}
+
+export interface GamepadActionMap {
+  analogHintIdle: string;
+  analogHintActive: string;
+  analogStepMs?: number;
+  btnA: GamepadButtonSpec;
+  btnB: GamepadButtonSpec;
+  btnX: GamepadButtonSpec;
+  btnY: GamepadButtonSpec;
+  selectLabel: string;
+  onSelect: () => void;
+  selectDisabled?: boolean;
+  startLabel: string;
+  onStart: () => void;
+}
+
 interface FloatingAnalogProps {
   onMove: (dir: MoveDirection) => void;
   stickSize?: number;
   minHeight?: number;
+  hintIdle?: string;
+  hintActive?: string;
+  stepIntervalMs?: number;
 }
 
 const SECTOR_CENTERS: Record<MoveDirection, number> = {
@@ -76,9 +104,19 @@ function vectorToDirection(
  * On release, the base and thumbstick spring smoothly back to their resting position.
  */
 export const NativeAnalogStick: React.FC<FloatingAnalogProps> = React.memo(
-  ({ onMove, stickSize = 104, minHeight = 148 }) => {
+  ({
+    onMove,
+    stickSize = 104,
+    minHeight = 148,
+    hintIdle = 'TOQUE E ARRASTE',
+    hintActive = 'MOVENDO',
+    stepIntervalMs = STEP_DURATION_MS,
+  }) => {
     const onMoveRef = useRef(onMove);
     onMoveRef.current = onMove;
+
+    const stepMsRef = useRef(stepIntervalMs);
+    stepMsRef.current = stepIntervalMs;
 
     const activeDirRef = useRef<MoveDirection | null>(null);
     const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -88,7 +126,6 @@ export const NativeAnalogStick: React.FC<FloatingAnalogProps> = React.memo(
     const zoneRef = useRef({ width: stickSize + 44, height: minHeight });
     const getHomeOrigin = () => {
       const { width, height } = zoneRef.current;
-      // Rest naturally in the lower-left quadrant where the left thumb sits comfortably
       const cx = Math.max(stickSize * 0.54, Math.min(width - stickSize * 0.54, width * 0.46));
       const cy = Math.min(height - stickSize * 0.54, Math.max(stickSize * 0.54, height * 0.6));
       return {
@@ -161,7 +198,7 @@ export const NativeAnalogStick: React.FC<FloatingAnalogProps> = React.memo(
       const kx = dist > 0 ? Math.cos(angle) * clamped : 0;
       const ky = dist > 0 ? Math.sin(angle) * clamped : 0;
 
-      // Direct native Animated.ValueXY update: 0 React re-renders while dragging!
+      // Direct native Animated.ValueXY update: 0 React re-renders while dragging
       knobPos.stopAnimation();
       knobPos.setValue({ x: kx, y: ky });
 
@@ -172,8 +209,9 @@ export const NativeAnalogStick: React.FC<FloatingAnalogProps> = React.memo(
         activeDirRef.current = nextDir;
         if (nextDir && !prevDir) {
           setIsEngaged(true);
+          const intervalMs = stepMsRef.current;
           const now = Date.now();
-          if (now - lastStepAtRef.current >= STEP_DURATION_MS - 35) {
+          if (now - lastStepAtRef.current >= Math.max(95, intervalMs - 35)) {
             lastStepAtRef.current = now;
             onMoveRef.current(nextDir);
           }
@@ -183,7 +221,7 @@ export const NativeAnalogStick: React.FC<FloatingAnalogProps> = React.memo(
                 lastStepAtRef.current = Date.now();
                 onMoveRef.current(activeDirRef.current);
               }
-            }, STEP_DURATION_MS);
+            }, intervalMs);
           }
         } else if (!nextDir) {
           setIsEngaged(false);
@@ -224,7 +262,6 @@ export const NativeAnalogStick: React.FC<FloatingAnalogProps> = React.memo(
             knobPos.setValue({ x: 0, y: 0 });
           },
           onPanResponderMove: (_evt, gesture) => {
-            // Displacement is measured purely from the touch-down center (0, 0)
             updateVector(gesture.dx, gesture.dy);
           },
           onPanResponderRelease: () => stopMoving(),
@@ -241,10 +278,9 @@ export const NativeAnalogStick: React.FC<FloatingAnalogProps> = React.memo(
         {...panResponder.panHandlers}
         style={[styles.floatingTouchZone, { minHeight }]}
       >
-        {/* Subtle touch-pad corner hint (pointerEvents="none" keeps locationX/Y 100% accurate) */}
         <View pointerEvents="none" style={styles.touchZoneHintWrap}>
           <Text style={styles.analogHint}>
-            {isTouching ? 'MOVENDO' : 'TOQUE E ARRASTE'}
+            {isTouching ? hintActive : hintIdle}
           </Text>
         </View>
 
@@ -270,7 +306,6 @@ export const NativeAnalogStick: React.FC<FloatingAnalogProps> = React.memo(
             },
           ]}
         >
-          {/* 8-way octagonal guide ticks */}
           <View style={[styles.guideTick, { top: 6 }]} />
           <View style={[styles.guideTick, { bottom: 6 }]} />
           <View style={[styles.guideTick, { left: 6 }]} />
@@ -302,35 +337,19 @@ export const NativeAnalogStick: React.FC<FloatingAnalogProps> = React.memo(
 
 interface GamepadDeckProps {
   onMove: (dir: MoveDirection) => void;
-  onInteract: () => void;
-  onQuickHeal: () => void;
-  onRerollOmen: () => void;
   onOpenTab: (tab: SheetTab) => void;
-  canInteract: boolean;
-  interactShortLabel: string;
-  potionCount: number;
+  actions: GamepadActionMap;
   statPoints: number;
   bagCount: number;
-  isSafeZone: boolean;
 }
 
 export const GamepadDeck: React.FC<GamepadDeckProps> = React.memo(
-  ({
-    onMove,
-    onInteract,
-    onQuickHeal,
-    onRerollOmen,
-    onOpenTab,
-    canInteract,
-    interactShortLabel,
-    potionCount,
-    statPoints,
-    bagCount,
-    isSafeZone,
-  }) => {
+  ({ onMove, onOpenTab, actions, statPoints, bagCount }) => {
+    const { btnA, btnB, btnX, btnY } = actions;
+
     return (
       <View style={styles.deck}>
-        {/* Top Utility Strip: L (Herói) · SELECT · START · R (Mochila) */}
+        {/* Top Utility Strip: L (Herói) · SELECT · START · R (Bolsa) */}
         <View style={styles.shoulderRow}>
           <Pressable
             onPress={() => {
@@ -349,23 +368,28 @@ export const GamepadDeck: React.FC<GamepadDeckProps> = React.memo(
           </Pressable>
 
           <Pressable
+            disabled={actions.selectDisabled}
             onPress={() => {
               nativeFeedback.click();
-              onOpenTab('dice');
+              actions.onSelect();
             }}
-            style={({ pressed }) => [styles.metaBtnCompact, pressed && styles.pressedBtn]}
+            style={({ pressed }) => [
+              styles.metaBtnCompact,
+              actions.selectDisabled && styles.disabledBtn,
+              pressed && styles.pressedBtn,
+            ]}
           >
-            <Text style={styles.metaText}>DADOS</Text>
+            <Text style={styles.metaText}>{actions.selectLabel}</Text>
           </Pressable>
 
           <Pressable
             onPress={() => {
               nativeFeedback.click();
-              onOpenTab('map');
+              actions.onStart();
             }}
             style={({ pressed }) => [styles.metaBtnCompact, pressed && styles.pressedBtn]}
           >
-            <Text style={styles.metaText}>TRAMA</Text>
+            <Text style={styles.metaText}>{actions.startLabel}</Text>
           </Pressable>
 
           <Pressable
@@ -385,71 +409,96 @@ export const GamepadDeck: React.FC<GamepadDeckProps> = React.memo(
           </Pressable>
         </View>
 
-        {/* Lower Quadrants: Generous Floating Analog Touchpad (Bottom-Left) + ABXY Diamond (Bottom-Right) */}
+        {/* Lower Quadrants: Floating Analog (Bottom-Left) + ABXY Diamond (Bottom-Right) */}
         <View style={styles.lowerQuadrantsRow}>
-          {/* Lower-Left Quadrant: Floating Analog Zone */}
           <View style={styles.lowerLeftQuadrant}>
-            <NativeAnalogStick onMove={onMove} stickSize={100} minHeight={148} />
+            <NativeAnalogStick
+              onMove={onMove}
+              stickSize={100}
+              minHeight={148}
+              hintIdle={actions.analogHintIdle}
+              hintActive={actions.analogHintActive}
+              stepIntervalMs={actions.analogStepMs}
+            />
           </View>
 
-          {/* Lower-Right Quadrant: Console ABXY Diamond */}
           <View style={styles.lowerRightQuadrant}>
             <View style={styles.abxyDiamond}>
-              {/* Top: X (Trama / Mapa) */}
+              {/* Top: X */}
               <Pressable
+                disabled={btnX.disabled}
                 onPress={() => {
                   nativeFeedback.click();
-                  onOpenTab('map');
+                  btnX.onPress();
                 }}
                 style={({ pressed }) => [
                   styles.abxyBtn,
                   styles.abxyTop,
-                  { borderColor: COLORS.sky, backgroundColor: 'rgba(14,165,233,0.18)' },
+                  {
+                    borderColor: btnX.disabled ? '#334155' : btnX.borderColor ?? COLORS.sky,
+                    backgroundColor: btnX.disabled
+                      ? 'rgba(30,41,59,0.5)'
+                      : btnX.bgColor ?? 'rgba(14,165,233,0.18)',
+                    opacity: btnX.disabled ? 0.42 : 1,
+                  },
                   pressed && styles.pressedBtn,
                 ]}
               >
-                <Text style={[styles.abxyLetter, { color: COLORS.skyLight }]}>X</Text>
-                <Text style={styles.abxySub}>MAPA</Text>
+                <Text style={[styles.abxyLetter, { color: btnX.letterColor ?? COLORS.skyLight }]}>
+                  X
+                </Text>
+                <Text style={styles.abxySub} numberOfLines={1}>
+                  {btnX.subLabel}
+                </Text>
               </Pressable>
 
-              {/* Left: Y (Rolar d20) */}
+              {/* Left: Y */}
               <Pressable
-                disabled={isSafeZone}
+                disabled={btnY.disabled}
                 onPress={() => {
-                  nativeFeedback.dice();
-                  onRerollOmen();
+                  nativeFeedback.click();
+                  btnY.onPress();
                 }}
                 style={({ pressed }) => [
                   styles.abxyBtn,
                   styles.abxyLeft,
                   {
-                    borderColor: isSafeZone ? '#334155' : COLORS.violet,
-                    backgroundColor: isSafeZone
+                    borderColor: btnY.disabled ? '#334155' : btnY.borderColor ?? COLORS.violet,
+                    backgroundColor: btnY.disabled
                       ? 'rgba(30,41,59,0.5)'
-                      : 'rgba(168,85,247,0.2)',
-                    opacity: isSafeZone ? 0.45 : 1,
+                      : btnY.bgColor ?? 'rgba(168,85,247,0.2)',
+                    opacity: btnY.disabled ? 0.42 : 1,
                   },
                   pressed && styles.pressedBtn,
                 ]}
               >
-                <Text style={[styles.abxyLetter, { color: COLORS.violetLight }]}>Y</Text>
-                <Text style={styles.abxySub}>d20</Text>
+                <Text style={[styles.abxyLetter, { color: btnY.letterColor ?? COLORS.violetLight }]}>
+                  Y
+                </Text>
+                <Text style={styles.abxySub} numberOfLines={1}>
+                  {btnY.subLabel}
+                </Text>
               </Pressable>
 
-              {/* Right: A (Primary Interact / Confirm) */}
+              {/* Right: A */}
               <Pressable
+                disabled={btnA.disabled}
                 onPress={() => {
                   nativeFeedback.click();
-                  onInteract();
+                  btnA.onPress();
                 }}
                 style={({ pressed }) => [
                   styles.abxyBtn,
                   styles.abxyRight,
                   {
-                    borderColor: canInteract ? COLORS.amberLight : COLORS.emerald,
-                    backgroundColor: canInteract
-                      ? 'rgba(245,158,11,0.35)'
-                      : 'rgba(16,185,129,0.2)',
+                    borderColor: btnA.disabled
+                      ? '#334155'
+                      : btnA.borderColor ?? (btnA.highlight ? COLORS.amberLight : COLORS.emerald),
+                    backgroundColor: btnA.disabled
+                      ? 'rgba(30,41,59,0.5)'
+                      : btnA.bgColor ??
+                        (btnA.highlight ? 'rgba(245,158,11,0.35)' : 'rgba(16,185,129,0.2)'),
+                    opacity: btnA.disabled ? 0.42 : 1,
                   },
                   pressed && styles.pressedBtn,
                 ]}
@@ -457,37 +506,45 @@ export const GamepadDeck: React.FC<GamepadDeckProps> = React.memo(
                 <Text
                   style={[
                     styles.abxyLetter,
-                    { color: canInteract ? '#fef08a' : COLORS.emeraldLight },
+                    {
+                      color:
+                        btnA.letterColor ?? (btnA.highlight ? '#fef08a' : COLORS.emeraldLight),
+                    },
                   ]}
                 >
                   A
                 </Text>
                 <Text style={styles.abxySub} numberOfLines={1}>
-                  {interactShortLabel}
+                  {btnA.subLabel}
                 </Text>
               </Pressable>
 
-              {/* Bottom: B (Quick Potion) */}
+              {/* Bottom: B */}
               <Pressable
-                disabled={potionCount <= 0}
+                disabled={btnB.disabled}
                 onPress={() => {
-                  nativeFeedback.heal();
-                  onQuickHeal();
+                  nativeFeedback.click();
+                  btnB.onPress();
                 }}
                 style={({ pressed }) => [
                   styles.abxyBtn,
                   styles.abxyBottom,
                   {
-                    borderColor: potionCount > 0 ? COLORS.rose : '#334155',
-                    backgroundColor:
-                      potionCount > 0 ? 'rgba(244,63,94,0.22)' : 'rgba(30,41,59,0.5)',
-                    opacity: potionCount > 0 ? 1 : 0.45,
+                    borderColor: btnB.disabled ? '#334155' : btnB.borderColor ?? COLORS.rose,
+                    backgroundColor: btnB.disabled
+                      ? 'rgba(30,41,59,0.5)'
+                      : btnB.bgColor ?? 'rgba(244,63,94,0.22)',
+                    opacity: btnB.disabled ? 0.42 : 1,
                   },
                   pressed && styles.pressedBtn,
                 ]}
               >
-                <Text style={[styles.abxyLetter, { color: COLORS.roseLight }]}>B</Text>
-                <Text style={styles.abxySub}>HP {potionCount}</Text>
+                <Text style={[styles.abxyLetter, { color: btnB.letterColor ?? COLORS.roseLight }]}>
+                  B
+                </Text>
+                <Text style={styles.abxySub} numberOfLines={1}>
+                  {btnB.subLabel}
+                </Text>
               </Pressable>
             </View>
           </View>
@@ -500,13 +557,13 @@ export const GamepadDeck: React.FC<GamepadDeckProps> = React.memo(
 interface LandscapeGripLeftProps {
   onMove: (dir: MoveDirection) => void;
   onOpenTab: (tab: SheetTab) => void;
+  actions: GamepadActionMap;
   statPoints: number;
 }
 
 export const LandscapeLeftGripNative: React.FC<LandscapeGripLeftProps> = React.memo(
-  ({ onMove, onOpenTab, statPoints }) => (
+  ({ onMove, onOpenTab, actions, statPoints }) => (
     <View style={styles.landscapeGrip}>
-      {/* Upper Utility Buttons */}
       <View style={styles.landscapeTopMeta}>
         <Pressable
           onPress={() => {
@@ -522,142 +579,197 @@ export const LandscapeLeftGripNative: React.FC<LandscapeGripLeftProps> = React.m
         </Pressable>
 
         <Pressable
+          disabled={actions.selectDisabled}
           onPress={() => {
             nativeFeedback.click();
-            onOpenTab('dice');
+            actions.onSelect();
           }}
-          style={({ pressed }) => [styles.metaBtn, pressed && styles.pressedBtn]}
+          style={({ pressed }) => [
+            styles.metaBtn,
+            actions.selectDisabled && styles.disabledBtn,
+            pressed && styles.pressedBtn,
+          ]}
         >
-          <Text style={styles.metaText}>SELECT · DADOS</Text>
+          <Text style={styles.metaText}>SELECT · {actions.selectLabel}</Text>
         </Pressable>
       </View>
 
       {/* Lower-Left Quadrant Floating Analog Zone */}
       <View style={styles.landscapeLowerAnalog}>
-        <NativeAnalogStick onMove={onMove} stickSize={92} minHeight={126} />
+        <NativeAnalogStick
+          onMove={onMove}
+          stickSize={92}
+          minHeight={126}
+          hintIdle={actions.analogHintIdle}
+          hintActive={actions.analogHintActive}
+          stepIntervalMs={actions.analogStepMs}
+        />
       </View>
     </View>
   )
 );
 
 interface LandscapeGripRightProps {
-  onInteract: () => void;
-  onQuickHeal: () => void;
-  onRerollOmen: () => void;
   onOpenTab: (tab: SheetTab) => void;
-  canInteract: boolean;
-  interactShortLabel: string;
-  potionCount: number;
+  actions: GamepadActionMap;
   bagCount: number;
-  isSafeZone: boolean;
 }
 
 export const LandscapeRightGripNative: React.FC<LandscapeGripRightProps> = React.memo(
-  ({
-    onInteract,
-    onQuickHeal,
-    onRerollOmen,
-    onOpenTab,
-    canInteract,
-    interactShortLabel,
-    potionCount,
-    bagCount,
-    isSafeZone,
-  }) => (
-    <View style={styles.landscapeGrip}>
-      <Pressable
-        onPress={() => {
-          nativeFeedback.click();
-          onOpenTab('bag');
-        }}
-        style={({ pressed }) => [styles.shoulderBtnCompact, pressed && styles.pressedBtn]}
-      >
-        <Text style={styles.shoulderLabel}>BOLSA ({bagCount})</Text>
-        <Text style={styles.shoulderKey}>R</Text>
-      </Pressable>
-
-      <View style={[styles.abxyDiamond, { width: 124, height: 124 }]}>
+  ({ onOpenTab, actions, bagCount }) => {
+    const { btnA, btnB, btnX, btnY } = actions;
+    return (
+      <View style={styles.landscapeGrip}>
         <Pressable
-          onPress={() => onOpenTab('map')}
-          style={[
-            styles.abxyBtnSmall,
-            { top: 0, left: 40, borderColor: COLORS.sky, backgroundColor: 'rgba(14,165,233,0.2)' },
-          ]}
+          onPress={() => {
+            nativeFeedback.click();
+            onOpenTab('bag');
+          }}
+          style={({ pressed }) => [styles.shoulderBtnCompact, pressed && styles.pressedBtn]}
         >
-          <Text style={[styles.abxyLetterSmall, { color: COLORS.skyLight }]}>X</Text>
+          <Text style={styles.shoulderLabel}>BOLSA ({bagCount})</Text>
+          <Text style={styles.shoulderKey}>R</Text>
         </Pressable>
 
-        <Pressable
-          disabled={isSafeZone}
-          onPress={onRerollOmen}
-          style={[
-            styles.abxyBtnSmall,
-            {
-              top: 40,
-              left: 0,
-              borderColor: COLORS.violet,
-              backgroundColor: 'rgba(168,85,247,0.2)',
-              opacity: isSafeZone ? 0.4 : 1,
-            },
-          ]}
-        >
-          <Text style={[styles.abxyLetterSmall, { color: COLORS.violetLight }]}>Y</Text>
-        </Pressable>
-
-        <Pressable
-          onPress={onInteract}
-          style={[
-            styles.abxyBtnSmall,
-            {
-              top: 40,
-              right: 0,
-              borderColor: canInteract ? COLORS.amberLight : COLORS.emerald,
-              backgroundColor: canInteract
-                ? 'rgba(245,158,11,0.38)'
-                : 'rgba(16,185,129,0.22)',
-            },
-          ]}
-        >
-          <Text
-            style={[
-              styles.abxyLetterSmall,
-              { color: canInteract ? '#fef08a' : COLORS.emeraldLight },
+        <View style={[styles.abxyDiamond, { width: 130, height: 130 }]}>
+          <Pressable
+            disabled={btnX.disabled}
+            onPress={() => {
+              nativeFeedback.click();
+              btnX.onPress();
+            }}
+            style={({ pressed }) => [
+              styles.abxyBtnSmall,
+              {
+                top: 0,
+                left: 42,
+                borderColor: btnX.disabled ? '#334155' : btnX.borderColor ?? COLORS.sky,
+                backgroundColor: btnX.disabled
+                  ? 'rgba(30,41,59,0.5)'
+                  : btnX.bgColor ?? 'rgba(14,165,233,0.2)',
+                opacity: btnX.disabled ? 0.4 : 1,
+              },
+              pressed && styles.pressedBtn,
             ]}
           >
-            A
-          </Text>
-          <Text style={styles.abxySubSmall} numberOfLines={1}>
-            {interactShortLabel}
-          </Text>
-        </Pressable>
+            <Text style={[styles.abxyLetterSmall, { color: btnX.letterColor ?? COLORS.skyLight }]}>
+              X
+            </Text>
+            <Text style={styles.abxySubSmall} numberOfLines={1}>
+              {btnX.subLabel}
+            </Text>
+          </Pressable>
+
+          <Pressable
+            disabled={btnY.disabled}
+            onPress={() => {
+              nativeFeedback.click();
+              btnY.onPress();
+            }}
+            style={({ pressed }) => [
+              styles.abxyBtnSmall,
+              {
+                top: 42,
+                left: 0,
+                borderColor: btnY.disabled ? '#334155' : btnY.borderColor ?? COLORS.violet,
+                backgroundColor: btnY.disabled
+                  ? 'rgba(30,41,59,0.5)'
+                  : btnY.bgColor ?? 'rgba(168,85,247,0.2)',
+                opacity: btnY.disabled ? 0.4 : 1,
+              },
+              pressed && styles.pressedBtn,
+            ]}
+          >
+            <Text
+              style={[styles.abxyLetterSmall, { color: btnY.letterColor ?? COLORS.violetLight }]}
+            >
+              Y
+            </Text>
+            <Text style={styles.abxySubSmall} numberOfLines={1}>
+              {btnY.subLabel}
+            </Text>
+          </Pressable>
+
+          <Pressable
+            disabled={btnA.disabled}
+            onPress={() => {
+              nativeFeedback.click();
+              btnA.onPress();
+            }}
+            style={({ pressed }) => [
+              styles.abxyBtnSmall,
+              {
+                top: 42,
+                right: 0,
+                borderColor: btnA.disabled
+                  ? '#334155'
+                  : btnA.borderColor ?? (btnA.highlight ? COLORS.amberLight : COLORS.emerald),
+                backgroundColor: btnA.disabled
+                  ? 'rgba(30,41,59,0.5)'
+                  : btnA.bgColor ??
+                    (btnA.highlight ? 'rgba(245,158,11,0.38)' : 'rgba(16,185,129,0.22)'),
+                opacity: btnA.disabled ? 0.4 : 1,
+              },
+              pressed && styles.pressedBtn,
+            ]}
+          >
+            <Text
+              style={[
+                styles.abxyLetterSmall,
+                {
+                  color:
+                    btnA.letterColor ?? (btnA.highlight ? '#fef08a' : COLORS.emeraldLight),
+                },
+              ]}
+            >
+              A
+            </Text>
+            <Text style={styles.abxySubSmall} numberOfLines={1}>
+              {btnA.subLabel}
+            </Text>
+          </Pressable>
+
+          <Pressable
+            disabled={btnB.disabled}
+            onPress={() => {
+              nativeFeedback.click();
+              btnB.onPress();
+            }}
+            style={({ pressed }) => [
+              styles.abxyBtnSmall,
+              {
+                bottom: 0,
+                left: 42,
+                borderColor: btnB.disabled ? '#334155' : btnB.borderColor ?? COLORS.rose,
+                backgroundColor: btnB.disabled
+                  ? 'rgba(30,41,59,0.5)'
+                  : btnB.bgColor ?? 'rgba(244,63,94,0.22)',
+                opacity: btnB.disabled ? 0.4 : 1,
+              },
+              pressed && styles.pressedBtn,
+            ]}
+          >
+            <Text style={[styles.abxyLetterSmall, { color: btnB.letterColor ?? COLORS.roseLight }]}>
+              B
+            </Text>
+            <Text style={styles.abxySubSmall} numberOfLines={1}>
+              {btnB.subLabel}
+            </Text>
+          </Pressable>
+        </View>
 
         <Pressable
-          disabled={potionCount <= 0}
-          onPress={onQuickHeal}
-          style={[
-            styles.abxyBtnSmall,
-            {
-              bottom: 0,
-              left: 40,
-              borderColor: COLORS.rose,
-              backgroundColor: 'rgba(244,63,94,0.22)',
-              opacity: potionCount > 0 ? 1 : 0.4,
-            },
-          ]}
+          onPress={() => {
+            nativeFeedback.click();
+            actions.onStart();
+          }}
+          style={({ pressed }) => [styles.metaBtn, pressed && styles.pressedBtn]}
         >
-          <Text style={[styles.abxyLetterSmall, { color: COLORS.roseLight }]}>B</Text>
-          <Text style={styles.abxySubSmall}>{potionCount}</Text>
+          <Text style={styles.metaText}>START · {actions.startLabel}</Text>
         </Pressable>
       </View>
-
-      <Pressable
-        onPress={() => onOpenTab('map')}
-        style={({ pressed }) => [styles.metaBtn, pressed && styles.pressedBtn]}
-      >
-        <Text style={styles.metaText}>START · TRAMA</Text>
-      </Pressable>
-    </View>
-  )
+    );
+  }
 );
 
 const styles = StyleSheet.create({
@@ -809,23 +921,24 @@ const styles = StyleSheet.create({
     letterSpacing: 0.6,
   },
   abxyDiamond: {
-    width: 136,
-    height: 136,
+    width: 140,
+    height: 140,
     position: 'relative',
   },
   abxyBtn: {
     position: 'absolute',
-    width: 48,
-    height: 48,
-    borderRadius: 24,
+    width: 50,
+    height: 50,
+    borderRadius: 25,
     borderWidth: 2,
     alignItems: 'center',
     justifyContent: 'center',
+    paddingHorizontal: 2,
   },
-  abxyTop: { top: 0, left: 44 },
-  abxyBottom: { bottom: 0, left: 44 },
-  abxyLeft: { top: 44, left: 0 },
-  abxyRight: { top: 44, right: 0 },
+  abxyTop: { top: 0, left: 45 },
+  abxyBottom: { bottom: 0, left: 45 },
+  abxyLeft: { top: 45, left: 0 },
+  abxyRight: { top: 45, right: 0 },
   abxyLetter: {
     fontSize: 14,
     fontWeight: '900',
@@ -833,17 +946,18 @@ const styles = StyleSheet.create({
   },
   abxySub: {
     color: COLORS.text,
-    fontSize: 8,
-    fontWeight: '700',
+    fontSize: 7.5,
+    fontWeight: '800',
   },
   abxyBtnSmall: {
     position: 'absolute',
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 46,
+    height: 46,
+    borderRadius: 23,
     borderWidth: 2,
     alignItems: 'center',
     justifyContent: 'center',
+    paddingHorizontal: 2,
   },
   abxyLetterSmall: {
     fontSize: 13,
@@ -853,7 +967,7 @@ const styles = StyleSheet.create({
   abxySubSmall: {
     color: COLORS.text,
     fontSize: 7,
-    fontWeight: '700',
+    fontWeight: '800',
   },
   landscapeGrip: {
     width: 148,
@@ -875,5 +989,8 @@ const styles = StyleSheet.create({
   pressedBtn: {
     opacity: 0.72,
     transform: [{ scale: 0.96 }],
+  },
+  disabledBtn: {
+    opacity: 0.42,
   },
 });

@@ -1,11 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Backpack,
-  Compass,
   Dices,
   Home,
   Smartphone,
-  User,
   Volume2,
   VolumeX,
   X,
@@ -55,8 +52,18 @@ import {
 import { sound } from './engine/sound';
 import { TitleScreen } from './components/TitleScreen';
 import { WorldCanvas } from './components/WorldCanvas';
-import { BattleScene } from './components/BattleScene';
-import { LandscapeLeftGrip, LandscapeRightGrip, TouchControls } from './components/TouchControls';
+import {
+  BattleScene,
+  COMBAT_CONSUMABLES,
+  type CombatConsumableKey,
+  type CombatMenuMode,
+} from './components/BattleScene';
+import {
+  LandscapeLeftGrip,
+  LandscapeRightGrip,
+  TouchControls,
+  type GamepadActionMap,
+} from './components/TouchControls';
 import { SidePanel, type SideTab } from './components/SidePanel';
 import { DefeatModal, DndEventModal, PuzzleModal, TownModal } from './components/Modals';
 import { DialogueBox } from './components/DialogueBox';
@@ -203,6 +210,8 @@ export default function App() {
       : false
   );
   const [manualLandscape, setManualLandscape] = useState<boolean | null>(null);
+  const [combatMenuMode, setCombatMenuMode] = useState<CombatMenuMode>('root');
+  const [combatCursor, setCombatCursor] = useState<number>(0);
 
   const isLandscapeHandheld = manualLandscape !== null ? manualLandscape : autoLandscape;
 
@@ -245,6 +254,14 @@ export default function App() {
       }
     };
   }, []);
+
+  // Reset gamepad combat submenu whenever exiting combat or leaving player turn
+  useEffect(() => {
+    if (screen !== 'COMBAT' || !combat || combat.turn !== 'player') {
+      setCombatMenuMode('root');
+      setCombatCursor(0);
+    }
+  }, [screen, combat?.turn]);
 
   // Listen for device rotation into landscape handheld viewport
   useEffect(() => {
@@ -463,33 +480,44 @@ export default function App() {
     [player, zone.baseDC, omen.dcMod, startCombat]
   );
 
-  // Entity directly in front of hero
+  // Entity directly in front of hero (or orthogonally adjacent) — ONLY highlights [A], never reveals hidden monsters
   const facingEntity = useMemo(() => {
+    const isInteractableVisible = (e: WorldEntity) => {
+      const isMonster = e.kind === 'boss' || e.kind === 'elite';
+      if (isMonster && (player.defeatedBosses.includes(e.id) || !player.story.flags.includes(`revealed_${e.id}`))) {
+        return false;
+      }
+      return true;
+    };
     const fx = player.x + (player.facing === 'right' ? 1 : player.facing === 'left' ? -1 : 0);
     const fy = player.y + (player.facing === 'down' ? 1 : player.facing === 'up' ? -1 : 0);
+    const direct = zone.entities.find((e) => e.x === fx && e.y === fy && isInteractableVisible(e));
+    if (direct) return direct;
     return (
       zone.entities.find(
         (e) =>
-          e.x === fx &&
-          e.y === fy &&
-          !((e.kind === 'boss' || e.kind === 'elite') && player.defeatedBosses.includes(e.id))
+          Math.abs(e.x - player.x) + Math.abs(e.y - player.y) === 1 && isInteractableVisible(e)
       ) ?? null
     );
-  }, [player.x, player.y, player.facing, player.defeatedBosses, zone.entities]);
+  }, [player.x, player.y, player.facing, player.defeatedBosses, player.story.flags, zone.entities]);
 
   const handleInteractAction = useCallback(() => {
     if (screen !== 'PLAYING' || townModal || eventModal || activeDialogue || activePuzzle) return;
     if (facingEntity) {
       interactWithEntity(facingEntity);
     } else {
-      // Check all 8 adjacent tiles if not facing directly
-      const adj = zone.entities.find(
-        (e) =>
+      // Check all 8 adjacent tiles if not facing directly (skip hidden monsters so they only ambush on collision)
+      const adj = zone.entities.find((e) => {
+        const isMonster = e.kind === 'boss' || e.kind === 'elite';
+        if (isMonster && (player.defeatedBosses.includes(e.id) || !player.story.flags.includes(`revealed_${e.id}`))) {
+          return false;
+        }
+        return (
           Math.abs(e.x - player.x) <= 1 &&
           Math.abs(e.y - player.y) <= 1 &&
-          !(e.x === player.x && e.y === player.y) &&
-          !((e.kind === 'boss' || e.kind === 'elite') && player.defeatedBosses.includes(e.id))
-      );
+          !(e.x === player.x && e.y === player.y)
+        );
+      });
       if (adj) {
         interactWithEntity(adj);
       } else {
@@ -508,6 +536,7 @@ export default function App() {
     player.x,
     player.y,
     player.defeatedBosses,
+    player.story.flags,
   ]);
 
   // --- 8-Way Grid Movement with Smooth Wall-Sliding, Portal Locks & Calm Encounter Pacing ---
@@ -592,11 +621,25 @@ export default function App() {
         return;
       }
 
-      // Check entity collision -> auto-interact!
+      // Monsters stay hidden until collided with and trigger ambush combat on collision;
+      // NPCs, chests, clues, puzzles & shrines NEVER auto-interact — only on Gamepad [A]
       const entityAtTarget = findEntityAt(nx, ny);
       if (entityAtTarget) {
+        if (entityAtTarget.kind === 'boss' || entityAtTarget.kind === 'elite') {
+          const revealFlag = `revealed_${entityAtTarget.id}`;
+          setPlayer((p) => ({
+            ...p,
+            facing: facingDir,
+            story: p.story.flags.includes(revealFlag)
+              ? p.story
+              : { ...p.story, flags: [...p.story.flags, revealFlag] },
+          }));
+          setStatusBanner(`Emboscada! ${entityAtTarget.name} surgiu das sombras!`);
+          interactWithEntity(entityAtTarget);
+          return;
+        }
         setPlayer((p) => ({ ...p, facing: facingDir }));
-        interactWithEntity(entityAtTarget);
+        setStatusBanner(`${entityAtTarget.name} — aperte [A] no controle para interagir.`);
         return;
       }
 
@@ -698,16 +741,13 @@ export default function App() {
     ]
   );
 
-  // Tap-on-tile handler supporting 8-way diagonal steps too
+  // Tap-on-tile handler supporting 8-way diagonal steps (never auto-interacts; use Gamepad [A])
   const handleTileTap = useCallback(
     (tx: number, ty: number) => {
       if (screen !== 'PLAYING' || townModal || eventModal || activeDialogue || activePuzzle) return;
       const dx = tx - player.x;
       const dy = ty - player.y;
-      if (dx === 0 && dy === 0) {
-        handleInteractAction();
-        return;
-      }
+      if (dx === 0 && dy === 0) return;
       const absX = Math.abs(dx);
       const absY = Math.abs(dy);
       if (absX > 0 && absY > 0 && absX <= absY * 2 && absY <= absX * 2) {
@@ -729,7 +769,6 @@ export default function App() {
       player.x,
       player.y,
       movePlayer,
-      handleInteractAction,
     ]
   );
 
@@ -2062,6 +2101,217 @@ export default function App() {
     (player.story.fragments.sapphire ? 1 : 0) +
     (player.story.fragments.ruby ? 1 : 0);
 
+  // --- Unified Gamepad Combat Navigation & Actions ---
+  const isCombatScreen = screen === 'COMBAT' && Boolean(combat);
+  const isCombatPlayerTurn = Boolean(combat && combat.turn === 'player');
+  const isCombatVictory = Boolean(combat && combat.turn === 'victory');
+  const currentVocSkills = VOCATIONS[player.vocation].skills;
+
+  const handleCombatAnalog = (dir: MoveDirection) => {
+    if (!combat || combat.turn !== 'player' || combatMenuMode === 'root') return;
+    const count = combatMenuMode === 'skills' ? Math.min(4, currentVocSkills.length) : COMBAT_CONSUMABLES.length;
+    if (count <= 0) return;
+    setCombatCursor((prev) => {
+      let row = Math.floor(prev / 2);
+      let col = prev % 2;
+      if (dir.includes('left')) col = col === 0 ? 1 : 0;
+      if (dir.includes('right')) col = col === 1 ? 0 : 1;
+      if (dir.includes('up')) row = row === 0 ? 1 : 0;
+      if (dir.includes('down')) row = row === 1 ? 0 : 1;
+      const next = row * 2 + col;
+      return next < count ? next : prev;
+    });
+  };
+
+  const handleConfirmCombatCursor = () => {
+    if (!combat || combat.turn !== 'player') return;
+    if (combatMenuMode === 'skills') {
+      const skill = currentVocSkills[combatCursor];
+      if (!skill) return;
+      const cd = combat.cooldowns[skill.id] ?? 0;
+      const lacksMp = player.mp < skill.mpCost;
+      const lacksCombo = (skill.comboRequired ?? 0) > combat.combo;
+      if (cd > 0 || lacksMp || lacksCombo) {
+        sound.miss();
+        return;
+      }
+      setCombatMenuMode('root');
+      handleUseSkill(skill);
+    } else if (combatMenuMode === 'items') {
+      const item = COMBAT_CONSUMABLES[combatCursor];
+      if (!item) return;
+      if (player.consumables[item.key] <= 0) {
+        sound.miss();
+        return;
+      }
+      setCombatMenuMode('root');
+      handleUseConsumable(item.key);
+    }
+  };
+
+  const handleSelectSkillDirect = (skill: SkillDefinition, index: number) => {
+    setCombatCursor(index);
+    if (!combat || combat.turn !== 'player') return;
+    const cd = combat.cooldowns[skill.id] ?? 0;
+    const lacksMp = player.mp < skill.mpCost;
+    const lacksCombo = (skill.comboRequired ?? 0) > combat.combo;
+    if (cd > 0 || lacksMp || lacksCombo) {
+      sound.miss();
+      return;
+    }
+    setCombatMenuMode('root');
+    handleUseSkill(skill);
+  };
+
+  const handleSelectConsumableDirect = (key: CombatConsumableKey, index: number) => {
+    setCombatCursor(index);
+    if (!combat || combat.turn !== 'player') return;
+    if (player.consumables[key] <= 0) {
+      sound.miss();
+      return;
+    }
+    setCombatMenuMode('root');
+    handleUseConsumable(key);
+  };
+
+  const activeAnalogHandler = isCombatScreen ? handleCombatAnalog : movePlayer;
+
+  const gamepadActions: GamepadActionMap = isCombatScreen
+    ? isCombatVictory
+      ? {
+          a: {
+            label: 'SEGUIR',
+            onPress: () => {
+              setCombatMenuMode('root');
+              setCombatCursor(0);
+              handleFinishCombat();
+            },
+            highlight: true,
+          },
+          b: { label: '—', onPress: () => {}, disabled: true },
+          x: { label: '—', onPress: () => {}, disabled: true },
+          y: { label: '—', onPress: () => {}, disabled: true },
+          select: { label: 'SELECT · DADOS', onPress: () => openMobileTab('dice') },
+          start: { label: 'START · TRAMA', onPress: () => openMobileTab('map') },
+        }
+      : combatMenuMode === 'root'
+      ? {
+          a: {
+            label: 'ATACAR',
+            onPress: handleBasicAttack,
+            disabled: !isCombatPlayerTurn,
+            highlight: isCombatPlayerTurn,
+          },
+          x: {
+            label: 'MAGIAS',
+            onPress: () => {
+              sound.click();
+              setCombatCursor(0);
+              setCombatMenuMode('skills');
+            },
+            disabled: !isCombatPlayerTurn,
+          },
+          y: {
+            label: 'DEFEND',
+            onPress: handleDefend,
+            disabled: !isCombatPlayerTurn,
+          },
+          b: {
+            label: 'ITENS',
+            onPress: () => {
+              sound.click();
+              setCombatCursor(0);
+              setCombatMenuMode('items');
+            },
+            disabled: !isCombatPlayerTurn,
+          },
+          select: {
+            label: 'SELECT · FUGIR',
+            onPress: handleFlee,
+            disabled: !isCombatPlayerTurn,
+          },
+          start: {
+            label: 'START · DADOS',
+            onPress: () => openMobileTab('dice'),
+          },
+        }
+      : {
+          a: {
+            label: 'USAR',
+            onPress: handleConfirmCombatCursor,
+            disabled: !isCombatPlayerTurn,
+            highlight: isCombatPlayerTurn,
+          },
+          b: {
+            label: 'VOLTAR',
+            onPress: () => {
+              sound.click();
+              setCombatMenuMode('root');
+            },
+            highlight: true,
+          },
+          x: {
+            label: 'MAGIAS',
+            onPress: () => {
+              sound.click();
+              setCombatCursor(0);
+              setCombatMenuMode('skills');
+            },
+            disabled: !isCombatPlayerTurn,
+            highlight: combatMenuMode === 'skills',
+          },
+          y: {
+            label: 'ITENS',
+            onPress: () => {
+              sound.click();
+              setCombatCursor(0);
+              setCombatMenuMode('items');
+            },
+            disabled: !isCombatPlayerTurn,
+            highlight: combatMenuMode === 'items',
+          },
+          select: {
+            label: 'SELECT · FUGIR',
+            onPress: () => {
+              setCombatMenuMode('root');
+              handleFlee();
+            },
+            disabled: !isCombatPlayerTurn,
+          },
+          start: {
+            label: 'START · DADOS',
+            onPress: () => openMobileTab('dice'),
+          },
+        }
+    : {
+        a: {
+          label: interactShortLabel,
+          onPress: handleInteractAction,
+          highlight: Boolean(facingEntity),
+        },
+        b: {
+          label: `HP×${player.consumables.healthPotion}`,
+          onPress: handleQuickHealOutside,
+          disabled: player.consumables.healthPotion <= 0,
+        },
+        x: {
+          label: zone.dangerTier === 0 ? 'DADOS' : 'd20',
+          onPress: () => (zone.dangerTier === 0 ? openMobileTab('dice') : handleRerollOmen()),
+        },
+        y: {
+          label: 'PISTAS',
+          onPress: () => openMobileTab('map'),
+        },
+        select: {
+          label: 'SELECT · DADOS',
+          onPress: () => openMobileTab('dice'),
+        },
+        start: {
+          label: 'START · TRAMA',
+          onPress: () => openMobileTab('map'),
+        },
+      };
+
   return (
     <div
       className={
@@ -2173,31 +2423,36 @@ export default function App() {
       {/* Main Responsive Workspace: Landscape GBA Console OR Portrait/Desktop Layout */}
       {isLandscapeHandheld ? (
         <main className="flex-1 min-h-0 w-full flex items-center justify-between gap-2 px-2 py-1.5 overflow-hidden">
-          {screen === 'COMBAT' && combat ? (
-            <BattleScene
-              player={player}
-              combat={combat}
-              zoneId={player.zone}
-              omen={omen}
-              compactLandscape
-              onBasicAttack={handleBasicAttack}
-              onUseSkill={handleUseSkill}
-              onUseConsumable={handleUseConsumable}
-              onDefend={handleDefend}
-              onFlee={handleFlee}
-              onFinishCombat={handleFinishCombat}
-            />
-          ) : (
-            <>
-              {/* Left Grip: L Shoulder + 8-Way Analog Stick + SELECT */}
-              <LandscapeLeftGrip
-                onMove={movePlayer}
-                onOpenTab={openMobileTab}
-                statPoints={player.statPoints}
-              />
+          {/* Left Grip: L Shoulder + Floating Lower-Left Analog Stick + SELECT */}
+          <LandscapeLeftGrip
+            onMove={activeAnalogHandler}
+            onOpenTab={openMobileTab}
+            selectSpec={gamepadActions.select}
+            analogStepMs={isCombatScreen ? 220 : undefined}
+            statPoints={player.statPoints}
+          />
 
-              {/* Center Pixel Viewport + Quest/Status Strip */}
-              <section className="flex-1 h-full min-w-0 flex flex-col items-center justify-center gap-1">
+          {/* Center Pixel Viewport: World Map OR Gamepad-Driven Battle Arena */}
+          <section className="flex-1 h-full min-w-0 flex flex-col items-center justify-center gap-1">
+            {isCombatScreen && combat ? (
+              <BattleScene
+                player={player}
+                combat={combat}
+                zoneId={player.zone}
+                omen={omen}
+                compactLandscape
+                menuMode={combatMenuMode}
+                cursorIndex={combatCursor}
+                onSelectSkillDirect={handleSelectSkillDirect}
+                onSelectConsumableDirect={handleSelectConsumableDirect}
+                onFinishCombat={() => {
+                  setCombatMenuMode('root');
+                  setCombatCursor(0);
+                  handleFinishCombat();
+                }}
+              />
+            ) : (
+              <>
                 <div className="flex-1 min-h-0 w-full flex items-center justify-center">
                   <WorldCanvas
                     zone={zone}
@@ -2217,22 +2472,16 @@ export default function App() {
                     Coroa {crownCount}/3
                   </button>
                 </div>
-              </section>
+              </>
+            )}
+          </section>
 
-              {/* Right Grip: R Shoulder + ABXY Diamond + START */}
-              <LandscapeRightGrip
-                onInteract={handleInteractAction}
-                onQuickHeal={handleQuickHealOutside}
-                onRerollOmen={handleRerollOmen}
-                onOpenTab={openMobileTab}
-                canInteract={Boolean(facingEntity)}
-                interactShortLabel={interactShortLabel}
-                potionCount={player.consumables.healthPotion}
-                bagCount={player.inventory.length}
-                isSafeZone={zone.dangerTier === 0}
-              />
-            </>
-          )}
+          {/* Right Grip: R Shoulder + Unified ABXY Diamond + START */}
+          <LandscapeRightGrip
+            onOpenTab={openMobileTab}
+            actions={gamepadActions}
+            bagCount={player.inventory.length}
+          />
         </main>
       ) : (
         <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-5 py-3 sm:py-5 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_390px] gap-4 lg:gap-5 items-start">
@@ -2304,19 +2553,22 @@ export default function App() {
               </button>
             )}
 
-            {/* Primary Canvas OR Turn-Based Battle Scene */}
-            {screen === 'COMBAT' && combat ? (
+            {/* Primary Canvas OR Gamepad-Driven Battle Scene */}
+            {isCombatScreen && combat ? (
               <BattleScene
                 player={player}
                 combat={combat}
                 zoneId={player.zone}
                 omen={omen}
-                onBasicAttack={handleBasicAttack}
-                onUseSkill={handleUseSkill}
-                onUseConsumable={handleUseConsumable}
-                onDefend={handleDefend}
-                onFlee={handleFlee}
-                onFinishCombat={handleFinishCombat}
+                menuMode={combatMenuMode}
+                cursorIndex={combatCursor}
+                onSelectSkillDirect={handleSelectSkillDirect}
+                onSelectConsumableDirect={handleSelectConsumableDirect}
+                onFinishCombat={() => {
+                  setCombatMenuMode('root');
+                  setCombatCursor(0);
+                  handleFinishCombat();
+                }}
               />
             ) : (
               <>
@@ -2341,79 +2593,59 @@ export default function App() {
                     </button>
                   )}
                 </div>
-
-                {/* Mobile / Touch Handheld Gamepad Deck (L/R + Analog + ABXY + SELECT/START) */}
-                <div className="lg:hidden">
-                  <TouchControls
-                    onMove={movePlayer}
-                    onInteract={handleInteractAction}
-                    onQuickHeal={handleQuickHealOutside}
-                    onRerollOmen={handleRerollOmen}
-                    onOpenTab={openMobileTab}
-                    canInteract={Boolean(facingEntity)}
-                    interactShortLabel={interactShortLabel}
-                    potionCount={player.consumables.healthPotion}
-                    statPoints={player.statPoints}
-                    bagCount={player.inventory.length}
-                    isSafeZone={zone.dangerTier === 0}
-                  />
-                </div>
-
-                {/* Desktop subtle keyboard controls bar */}
-                <div className="hidden lg:flex items-center justify-between gap-4 px-4 py-2.5 rounded-xl bg-[#141822] border border-slate-800/80 text-xs text-slate-400">
-                  <div className="flex items-center gap-3">
-                    <span>Mover: <strong className="text-slate-200 font-mono">WASD / Setas</strong> (QEZC diagonais)</span>
-                    <span aria-hidden="true">·</span>
-                    <span>Ação: <strong className="text-slate-200 font-mono">Espaço / Enter</strong></span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {facingEntity && (
-                      <button
-                        type="button"
-                        onClick={handleInteractAction}
-                        className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs cursor-pointer transition-colors whitespace-nowrap"
-                      >
-                        {interactLabel}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleQuickHealOutside}
-                      disabled={player.consumables.healthPotion <= 0}
-                      className="px-3 py-1.5 rounded-lg bg-[#1e2535] hover:bg-[#273045] disabled:opacity-40 border border-slate-700 text-rose-300 font-semibold text-xs cursor-pointer transition-colors whitespace-nowrap"
-                    >
-                      Poção HP ({player.consumables.healthPotion})
-                    </button>
-                  </div>
-                </div>
               </>
             )}
 
-            {/* Mobile Drawer Launch Strip (shown during Combat when gamepad deck is hidden) */}
-            {screen === 'COMBAT' && (
-              <div className="lg:hidden grid grid-cols-4 gap-2 pt-1">
-                {([
-                  { id: 'hero' as SideTab, label: 'Herói', icon: User, badge: player.statPoints > 0 ? `+${player.statPoints}` : undefined },
-                  { id: 'bag' as SideTab, label: 'Mochila', icon: Backpack, badge: player.inventory.length > 0 ? `${player.inventory.length}` : undefined },
-                  { id: 'dice' as SideTab, label: 'Dados', icon: Dices, badge: undefined },
-                  { id: 'map' as SideTab, label: 'Trama', icon: Compass, badge: undefined },
-                ]).map((btn) => {
-                  const Icon = btn.icon;
-                  return (
+            {/* Unified Handheld Gamepad Deck (Always active in Exploration AND Combat!) */}
+            <div className="lg:hidden">
+              <TouchControls
+                onMove={activeAnalogHandler}
+                onOpenTab={openMobileTab}
+                actions={gamepadActions}
+                analogStepMs={isCombatScreen ? 220 : undefined}
+                statPoints={player.statPoints}
+                bagCount={player.inventory.length}
+              />
+            </div>
+
+            {/* Desktop Gamepad Deck / Keyboard Bar */}
+            {isCombatScreen ? (
+              <div className="hidden lg:block">
+                <TouchControls
+                  onMove={activeAnalogHandler}
+                  onOpenTab={openMobileTab}
+                  actions={gamepadActions}
+                  analogStepMs={220}
+                  statPoints={player.statPoints}
+                  bagCount={player.inventory.length}
+                />
+              </div>
+            ) : (
+              <div className="hidden lg:flex items-center justify-between gap-4 px-4 py-2.5 rounded-xl bg-[#141822] border border-slate-800/80 text-xs text-slate-400">
+                <div className="flex items-center gap-3">
+                  <span>Mover: <strong className="text-slate-200 font-mono">WASD / Setas</strong> (QEZC diagonais)</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Ação: <strong className="text-slate-200 font-mono">Espaço / Enter</strong></span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {facingEntity && (
                     <button
-                      key={btn.id}
                       type="button"
-                      onClick={() => openMobileTab(btn.id)}
-                      className="min-h-[50px] px-2 py-2 rounded-xl bg-[#151a24] active:bg-[#222a3a] border border-slate-800 flex flex-col items-center justify-center gap-1 text-slate-200 cursor-pointer touch-manipulation"
+                      onClick={handleInteractAction}
+                      className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs cursor-pointer transition-colors whitespace-nowrap"
                     >
-                      <Icon className="w-4 h-4 text-amber-400" />
-                      <span className="text-[11px] font-semibold whitespace-nowrap">
-                        {btn.label}
-                        {btn.badge ? ` (${btn.badge})` : ''}
-                      </span>
+                      {interactLabel}
                     </button>
-                  );
-                })}
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleQuickHealOutside}
+                    disabled={player.consumables.healthPotion <= 0}
+                    className="px-3 py-1.5 rounded-lg bg-[#1e2535] hover:bg-[#273045] disabled:opacity-40 border border-slate-700 text-rose-300 font-semibold text-xs cursor-pointer transition-colors whitespace-nowrap"
+                  >
+                    Poção HP ({player.consumables.healthPotion})
+                  </button>
+                </div>
               </div>
             )}
           </section>

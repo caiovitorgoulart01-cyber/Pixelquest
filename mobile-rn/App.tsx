@@ -71,9 +71,15 @@ import {
   GamepadDeck,
   LandscapeLeftGripNative,
   LandscapeRightGripNative,
+  type GamepadActionMap,
   type SheetTab,
 } from './src/components/GamepadDeck';
-import { BattleSceneNative } from './src/components/BattleSceneNative';
+import {
+  BattleSceneNative,
+  COMBAT_CONSUMABLES,
+  type CombatConsumableKey,
+  type CombatMenuMode,
+} from './src/components/BattleSceneNative';
 import {
   DialogueModalNative,
   PuzzleModalNative,
@@ -290,6 +296,8 @@ function ThaisgardNativeGame() {
   const [sheetTab, setSheetTab] = useState<SheetTab>('hero');
   const [sheetOpen, setSheetOpen] = useState(false);
   const [tapTarget, setTapTarget] = useState<{ x: number; y: number } | null>(null);
+  const [combatMenuMode, setCombatMenuMode] = useState<CombatMenuMode>('root');
+  const [combatCursor, setCombatCursor] = useState(0);
 
   const floatIdRef = useRef(1);
   const logIdRef = useRef(1);
@@ -368,6 +376,14 @@ function ThaisgardNativeGame() {
       cancelAutoWalk();
     }
   }, [screen, townModal, eventModal, activeDialogue, activePuzzle, player.zone, cancelAutoWalk]);
+
+  // Reset combat gamepad submenu whenever leaving combat or entering victory/enemy turn
+  useEffect(() => {
+    if (screen !== 'COMBAT' || !combat || combat.turn !== 'player') {
+      setCombatMenuMode('root');
+      setCombatCursor(0);
+    }
+  }, [screen, combat?.turn]);
 
   useEffect(() => {
     return () => {
@@ -559,17 +575,29 @@ function ThaisgardNativeGame() {
   );
 
   const facingEntity = useMemo(() => {
+    const isVisibleEntity = (e: WorldEntity) => {
+      const isMonster = e.kind === 'boss' || e.kind === 'elite';
+      if (
+        isMonster &&
+        (player.defeatedBosses.includes(e.id) ||
+          !player.story.flags.includes(`revealed_${e.id}`))
+      ) {
+        return false;
+      }
+      return true;
+    };
     const fx = player.x + (player.facing === 'right' ? 1 : player.facing === 'left' ? -1 : 0);
     const fy = player.y + (player.facing === 'down' ? 1 : player.facing === 'up' ? -1 : 0);
+    const direct = zone.entities.find((e) => e.x === fx && e.y === fy && isVisibleEntity(e));
+    if (direct) return direct;
+    // Also detect any orthogonally adjacent visible entity so Button A lights up (never auto-triggers!)
     return (
       zone.entities.find(
         (e) =>
-          e.x === fx &&
-          e.y === fy &&
-          !((e.kind === 'boss' || e.kind === 'elite') && player.defeatedBosses.includes(e.id))
+          Math.abs(e.x - player.x) + Math.abs(e.y - player.y) === 1 && isVisibleEntity(e)
       ) ?? null
     );
-  }, [player.x, player.y, player.facing, player.defeatedBosses, zone.entities]);
+  }, [player.x, player.y, player.facing, player.defeatedBosses, player.story.flags, zone.entities]);
 
   const handleInteractAction = useCallback(() => {
     if (screen !== 'PLAYING' || townModal || eventModal || activeDialogue || activePuzzle) return;
@@ -577,17 +605,25 @@ function ThaisgardNativeGame() {
       interactWithEntity(facingEntity);
       return;
     }
-    const adj = zone.entities.find(
-      (e) =>
+    const adj = zone.entities.find((e) => {
+      const isMonster = e.kind === 'boss' || e.kind === 'elite';
+      if (
+        isMonster &&
+        (player.defeatedBosses.includes(e.id) ||
+          !player.story.flags.includes(`revealed_${e.id}`))
+      ) {
+        return false;
+      }
+      return (
         Math.abs(e.x - player.x) <= 1 &&
         Math.abs(e.y - player.y) <= 1 &&
-        !(e.x === player.x && e.y === player.y) &&
-        !((e.kind === 'boss' || e.kind === 'elite') && player.defeatedBosses.includes(e.id))
-    );
+        !(e.x === player.x && e.y === player.y)
+      );
+    });
     if (adj) {
       interactWithEntity(adj);
     } else {
-      setStatusBanner('Nada por perto. Aproxime-se de NPCs, pistas (?), enigmas (✦) ou baús.');
+      setStatusBanner('Nada por perto. Aproxime-se e aperte [A] no controle para interagir.');
     }
   }, [
     screen,
@@ -601,6 +637,7 @@ function ThaisgardNativeGame() {
     player.x,
     player.y,
     player.defeatedBosses,
+    player.story.flags,
   ]);
 
   const moveStateRef = useRef({
@@ -721,8 +758,25 @@ function ThaisgardNativeGame() {
 
     const entityAtTarget = findEntityAt(nx, ny);
     if (entityAtTarget) {
-      setPlayer((p) => ({ ...p, facing: facingDir }));
-      st.interactWithEntity(entityAtTarget);
+      // Monsters stay hidden until collided with and trigger ambush combat on collision;
+      // NPCs, chests, clues, puzzles & shrines NEVER auto-interact — only on Gamepad [A]
+      if (entityAtTarget.kind === 'boss' || entityAtTarget.kind === 'elite') {
+        const revealFlag = `revealed_${entityAtTarget.id}`;
+        setPlayer((p) => ({
+          ...p,
+          facing: facingDir,
+          story: p.story.flags.includes(revealFlag)
+            ? p.story
+            : { ...p.story, flags: [...p.story.flags, revealFlag] },
+        }));
+        setStatusBanner(`Emboscada! ${entityAtTarget.name} surgiu das sombras!`);
+        st.interactWithEntity(entityAtTarget);
+        return false;
+      }
+      if (curPlayer.facing !== facingDir) {
+        setPlayer((p) => ({ ...p, facing: facingDir }));
+      }
+      setStatusBanner(`${entityAtTarget.name} — aperte [A] no controle para interagir.`);
       return false;
     }
 
@@ -797,7 +851,6 @@ function ThaisgardNativeGame() {
       const dx = tx - st.player.x;
       const dy = ty - st.player.y;
       if (dx === 0 && dy === 0) {
-        st.handleInteractAction();
         return;
       }
 
@@ -1753,10 +1806,253 @@ function ThaisgardNativeGame() {
       : 'LER'
     : 'AÇÃO';
 
-  const openTab = (tab: SheetTab) => {
+  const openTab = useCallback((tab: SheetTab) => {
     setSheetTab(tab);
     setSheetOpen(true);
+  }, []);
+
+  const isCombatScreen = screen === 'COMBAT' && Boolean(combat);
+  const isPlayerCombatTurn = Boolean(combat && combat.turn === 'player');
+  const isCombatVictory = Boolean(combat && combat.turn === 'victory');
+  const activeVoc = VOCATIONS[player.vocation];
+
+  const handleCombatAnalog = useCallback(
+    (dir: MoveDirection) => {
+      if (!isCombatScreen || !isPlayerCombatTurn) return;
+      if (combatMenuMode === 'root') return;
+      const itemCount =
+        combatMenuMode === 'skills' ? activeVoc.skills.length : COMBAT_CONSUMABLES.length;
+      if (itemCount <= 1) return;
+
+      setCombatCursor((prev) => {
+        const col = prev % 2;
+        const row = Math.floor(prev / 2);
+        let nextCol = col;
+        let nextRow = row;
+        if (dir.includes('right')) nextCol = 1;
+        if (dir.includes('left')) nextCol = 0;
+        if (dir.includes('down')) nextRow = 1;
+        if (dir.includes('up')) nextRow = 0;
+        let nextIdx = nextRow * 2 + nextCol;
+        if (nextIdx >= itemCount) nextIdx = itemCount - 1;
+        if (nextIdx !== prev) {
+          nativeFeedback.click();
+        }
+        return nextIdx;
+      });
+    },
+    [isCombatScreen, isPlayerCombatTurn, combatMenuMode, activeVoc.skills.length]
+  );
+
+  const handleConfirmCombatCursor = () => {
+    if (!combat || combat.turn !== 'player') return;
+    if (combatMenuMode === 'skills') {
+      const sk = activeVoc.skills[combatCursor];
+      if (!sk) return;
+      const cd = combat.cooldowns[sk.id] ?? 0;
+      const noMp = player.mp < sk.mpCost;
+      const noCombo = Boolean(sk.comboRequired && combat.combo < sk.comboRequired);
+      if (cd > 0 || noMp || noCombo) {
+        nativeFeedback.miss();
+        return;
+      }
+      setCombatMenuMode('root');
+      handleUseSkill(sk);
+      return;
+    }
+    if (combatMenuMode === 'items') {
+      const item = COMBAT_CONSUMABLES[combatCursor];
+      if (!item || player.consumables[item.key] <= 0) {
+        nativeFeedback.miss();
+        return;
+      }
+      setCombatMenuMode('root');
+      handleUseConsumable(item.key);
+    }
   };
+
+  const handleSelectSkillDirect = (sk: SkillDefinition, idx: number) => {
+    setCombatCursor(idx);
+    if (!combat || combat.turn !== 'player') return;
+    const cd = combat.cooldowns[sk.id] ?? 0;
+    const noMp = player.mp < sk.mpCost;
+    const noCombo = Boolean(sk.comboRequired && combat.combo < sk.comboRequired);
+    if (cd > 0 || noMp || noCombo) {
+      nativeFeedback.miss();
+      return;
+    }
+    setCombatMenuMode('root');
+    handleUseSkill(sk);
+  };
+
+  const handleSelectConsumableDirect = (key: CombatConsumableKey, idx: number) => {
+    setCombatCursor(idx);
+    if (!combat || combat.turn !== 'player' || player.consumables[key] <= 0) {
+      nativeFeedback.miss();
+      return;
+    }
+    setCombatMenuMode('root');
+    handleUseConsumable(key);
+  };
+
+  const activeAnalogHandler = isCombatScreen ? handleCombatAnalog : movePlayer;
+
+  const gamepadActions: GamepadActionMap = isCombatScreen
+    ? isCombatVictory
+      ? {
+          analogHintIdle: 'VITÓRIA!',
+          analogHintActive: 'VITÓRIA!',
+          analogStepMs: 220,
+          btnA: {
+            subLabel: 'SEGUIR',
+            onPress: handleFinishCombat,
+            highlight: true,
+            borderColor: COLORS.emerald,
+            bgColor: 'rgba(16,185,129,0.34)',
+            letterColor: COLORS.emeraldLight,
+          },
+          btnB: { subLabel: '—', onPress: () => {}, disabled: true },
+          btnX: { subLabel: '—', onPress: () => {}, disabled: true },
+          btnY: { subLabel: '—', onPress: () => {}, disabled: true },
+          selectLabel: 'DADOS',
+          onSelect: () => openTab('dice'),
+          startLabel: 'TRAMA',
+          onStart: () => openTab('map'),
+        }
+      : combatMenuMode === 'root'
+      ? {
+          analogHintIdle: 'COMBATE',
+          analogHintActive: 'COMBATE',
+          analogStepMs: 220,
+          btnA: {
+            subLabel: 'ATACAR',
+            onPress: handleBasicAttack,
+            disabled: !isPlayerCombatTurn,
+            highlight: true,
+            borderColor: COLORS.amberLight,
+            bgColor: 'rgba(245,158,11,0.34)',
+            letterColor: '#fef08a',
+          },
+          btnX: {
+            subLabel: 'MAGIAS',
+            onPress: () => {
+              setCombatMenuMode('skills');
+              setCombatCursor(0);
+            },
+            disabled: !isPlayerCombatTurn,
+            borderColor: COLORS.sky,
+            bgColor: 'rgba(14,165,233,0.22)',
+            letterColor: COLORS.skyLight,
+          },
+          btnY: {
+            subLabel: 'DEFESA',
+            onPress: handleDefend,
+            disabled: !isPlayerCombatTurn,
+            borderColor: COLORS.violet,
+            bgColor: 'rgba(168,85,247,0.24)',
+            letterColor: COLORS.violetLight,
+          },
+          btnB: {
+            subLabel: 'ITENS',
+            onPress: () => {
+              setCombatMenuMode('items');
+              setCombatCursor(0);
+            },
+            disabled: !isPlayerCombatTurn,
+            borderColor: COLORS.rose,
+            bgColor: 'rgba(244,63,94,0.24)',
+            letterColor: COLORS.roseLight,
+          },
+          selectLabel: 'FUGIR',
+          onSelect: handleFlee,
+          selectDisabled: !isPlayerCombatTurn,
+          startLabel: 'DADOS',
+          onStart: () => openTab('dice'),
+        }
+      : {
+          analogHintIdle: 'ESCOLHER',
+          analogHintActive: 'CURSOR',
+          analogStepMs: 220,
+          btnA: {
+            subLabel: 'USAR',
+            onPress: handleConfirmCombatCursor,
+            disabled: !isPlayerCombatTurn,
+            highlight: true,
+            borderColor: COLORS.emerald,
+            bgColor: 'rgba(16,185,129,0.34)',
+            letterColor: COLORS.emeraldLight,
+          },
+          btnB: {
+            subLabel: 'VOLTAR',
+            onPress: () => setCombatMenuMode('root'),
+            borderColor: COLORS.rose,
+            bgColor: 'rgba(244,63,94,0.22)',
+            letterColor: COLORS.roseLight,
+          },
+          btnX: {
+            subLabel: 'MAGIAS',
+            onPress: () => {
+              setCombatMenuMode('skills');
+              setCombatCursor(0);
+            },
+            disabled: !isPlayerCombatTurn,
+            borderColor: combatMenuMode === 'skills' ? COLORS.amberLight : COLORS.sky,
+            bgColor:
+              combatMenuMode === 'skills' ? 'rgba(245,158,11,0.3)' : 'rgba(14,165,233,0.18)',
+            letterColor: combatMenuMode === 'skills' ? '#fef08a' : COLORS.skyLight,
+          },
+          btnY: {
+            subLabel: 'ITENS',
+            onPress: () => {
+              setCombatMenuMode('items');
+              setCombatCursor(0);
+            },
+            disabled: !isPlayerCombatTurn,
+            borderColor: combatMenuMode === 'items' ? COLORS.amberLight : COLORS.violet,
+            bgColor:
+              combatMenuMode === 'items' ? 'rgba(245,158,11,0.3)' : 'rgba(168,85,247,0.18)',
+            letterColor: combatMenuMode === 'items' ? '#fef08a' : COLORS.violetLight,
+          },
+          selectLabel: 'FUGIR',
+          onSelect: handleFlee,
+          selectDisabled: !isPlayerCombatTurn,
+          startLabel: 'DADOS',
+          onStart: () => openTab('dice'),
+        }
+    : {
+        analogHintIdle: 'TOQUE E ARRASTE',
+        analogHintActive: 'MOVENDO',
+        analogStepMs: STEP_DURATION_MS,
+        btnA: {
+          subLabel: interactShortLabel,
+          onPress: handleInteractAction,
+          highlight: Boolean(facingEntity),
+        },
+        btnB: {
+          subLabel: `HP ${player.consumables.healthPotion}`,
+          onPress: () => {
+            nativeFeedback.heal();
+            handleQuickHealOutside();
+          },
+          disabled: player.consumables.healthPotion <= 0,
+        },
+        btnX: {
+          subLabel: 'MAPA',
+          onPress: () => openTab('map'),
+        },
+        btnY: {
+          subLabel: 'd20',
+          onPress: () => {
+            nativeFeedback.dice();
+            handleRerollOmen();
+          },
+          disabled: zone.dangerTier === 0,
+        },
+        selectLabel: 'DADOS',
+        onSelect: () => openTab('dice'),
+        startLabel: 'TRAMA',
+        onStart: () => openTab('map'),
+      };
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -1793,97 +2089,103 @@ function ThaisgardNativeGame() {
         </Pressable>
       </View>
 
-      {/* Main Content Area: Landscape Console OR Portrait Handheld */}
-      {screen === 'COMBAT' && combat ? (
-        <View style={styles.bodyPad}>
-          <BattleSceneNative
-            player={player}
-            combat={combat}
-            omen={omen}
-            onBasicAttack={handleBasicAttack}
-            onUseSkill={handleUseSkill}
-            onUseConsumable={handleUseConsumable}
-            onDefend={handleDefend}
-            onFlee={handleFlee}
-            onFinishCombat={handleFinishCombat}
-          />
-        </View>
-      ) : isLandscape ? (
+      {/* Unified Console Shell (Exploration + Combat BOTH driven by the Gamepad!) */}
+      {isLandscape ? (
         <View style={styles.landscapeRow}>
           <LandscapeLeftGripNative
-            onMove={movePlayer}
+            onMove={activeAnalogHandler}
             onOpenTab={openTab}
+            actions={gamepadActions}
             statPoints={player.statPoints}
           />
           <View style={styles.landscapeCenter}>
-            <WorldMapView
-              zone={zone}
-              player={player}
-              walkStep={walkStep}
-              onTileTap={handleTileTap}
-              tapTarget={tapTarget}
-              compactLandscape
-            />
-            <Text style={styles.landscapeStatus} numberOfLines={1}>
-              {statusBanner}
-            </Text>
+            {isCombatScreen && combat ? (
+              <BattleSceneNative
+                player={player}
+                combat={combat}
+                omen={omen}
+                menuMode={combatMenuMode}
+                cursorIndex={combatCursor}
+                compactLandscape
+                onSelectSkill={handleSelectSkillDirect}
+                onSelectConsumable={handleSelectConsumableDirect}
+                onFinishCombat={handleFinishCombat}
+              />
+            ) : (
+              <>
+                <WorldMapView
+                  zone={zone}
+                  player={player}
+                  walkStep={walkStep}
+                  onTileTap={handleTileTap}
+                  tapTarget={tapTarget}
+                  compactLandscape
+                />
+                <Text style={styles.landscapeStatus} numberOfLines={1}>
+                  {statusBanner}
+                </Text>
+              </>
+            )}
           </View>
           <LandscapeRightGripNative
-            onInteract={handleInteractAction}
-            onQuickHeal={handleQuickHealOutside}
-            onRerollOmen={handleRerollOmen}
             onOpenTab={openTab}
-            canInteract={Boolean(facingEntity)}
-            interactShortLabel={interactShortLabel}
-            potionCount={player.consumables.healthPotion}
+            actions={gamepadActions}
             bagCount={player.inventory.length}
-            isSafeZone={zone.dangerTier === 0}
           />
         </View>
       ) : (
         <View style={styles.portraitCol}>
-          {/* Active Quest Strip */}
-          <Pressable onPress={() => openTab('map')} style={styles.questStrip}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.questAct}>
-                {quest.actLabel} · {quest.targetZone}
-              </Text>
-              <Text style={styles.questTitle} numberOfLines={1}>
-                {quest.title}
-              </Text>
-            </View>
-            <Text style={styles.crownTag}>Coroa {crownCount}/3</Text>
-          </Pressable>
+          {isCombatScreen && combat ? (
+            <BattleSceneNative
+              player={player}
+              combat={combat}
+              omen={omen}
+              menuMode={combatMenuMode}
+              cursorIndex={combatCursor}
+              onSelectSkill={handleSelectSkillDirect}
+              onSelectConsumable={handleSelectConsumableDirect}
+              onFinishCombat={handleFinishCombat}
+            />
+          ) : (
+            <>
+              {/* Active Quest Strip */}
+              <Pressable onPress={() => openTab('map')} style={styles.questStrip}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.questAct}>
+                    {quest.actLabel} · {quest.targetZone}
+                  </Text>
+                  <Text style={styles.questTitle} numberOfLines={1}>
+                    {quest.title}
+                  </Text>
+                </View>
+                <Text style={styles.crownTag}>Coroa {crownCount}/3</Text>
+              </Pressable>
 
-          {/* Native Pixel Art World Viewport */}
-          <WorldMapView
-            zone={zone}
-            player={player}
-            walkStep={walkStep}
-            onTileTap={handleTileTap}
-            tapTarget={tapTarget}
-          />
+              {/* Native Pixel Art World Viewport */}
+              <WorldMapView
+                zone={zone}
+                player={player}
+                walkStep={walkStep}
+                onTileTap={handleTileTap}
+                tapTarget={tapTarget}
+              />
 
-          {/* Status Message Strip */}
-          <View style={styles.statusStrip}>
-            <Text style={styles.statusText} numberOfLines={2}>
-              {statusBanner}
-            </Text>
-          </View>
+              {/* Status Message Strip */}
+              <View style={styles.statusStrip}>
+                <Text style={styles.statusText} numberOfLines={2}>
+                  {statusBanner}
+                </Text>
+              </View>
+            </>
+          )}
 
-          {/* Authentic Console Gamepad Deck */}
+          {/* Authentic Console Gamepad Deck — drives Exploration AND Combat */}
           <GamepadDeck
-            onMove={movePlayer}
-            onInteract={handleInteractAction}
-            onQuickHeal={handleQuickHealOutside}
-            onRerollOmen={handleRerollOmen}
+            onMove={activeAnalogHandler}
             onOpenTab={openTab}
-            canInteract={Boolean(facingEntity)}
-            interactShortLabel={interactShortLabel}
-            potionCount={player.consumables.healthPotion}
+            actions={gamepadActions}
             statPoints={player.statPoints}
             bagCount={player.inventory.length}
-            isSafeZone={zone.dangerTier === 0}
           />
         </View>
       )}

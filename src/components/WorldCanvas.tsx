@@ -140,9 +140,10 @@ export const WorldCanvas: React.FC<WorldCanvasProps> = ({
         }
       }
 
-      // 2. Draw entities (NPCs, Clues, Puzzles, Lore Stones, Chests, Shrines, Bosses)
+      // 2. Draw entities (NPCs, Clues, Puzzles, Lore Stones, Chests, Shrines, Revealed Bosses/Elites)
       for (const ent of z.entities) {
-        if ((ent.kind === 'boss' || ent.kind === 'elite') && p.defeatedBosses.includes(ent.id)) {
+        const isMonster = ent.kind === 'boss' || ent.kind === 'elite';
+        if (isMonster && (p.defeatedBosses.includes(ent.id) || !p.story.flags.includes(`revealed_${ent.id}`))) {
           continue;
         }
         const used = p.openedEntities.includes(ent.id);
@@ -268,10 +269,14 @@ export const WorldCanvas: React.FC<WorldCanvasProps> = ({
       const frontX = p.x + (p.facing === 'right' ? 1 : p.facing === 'left' ? -1 : 0);
       const frontY = p.y + (p.facing === 'down' ? 1 : p.facing === 'up' ? -1 : 0);
       const facingEntity = z.entities.find(
-        (e) =>
-          e.x === frontX &&
-          e.y === frontY &&
-          !((e.kind === 'boss' || e.kind === 'elite') && p.defeatedBosses.includes(e.id))
+        (e) => {
+          const isMonster = e.kind === 'boss' || e.kind === 'elite';
+          return (
+            e.x === frontX &&
+            e.y === frontY &&
+            !(isMonster && (p.defeatedBosses.includes(e.id) || !p.story.flags.includes(`revealed_${e.id}`)))
+          );
+        }
       );
       if (facingEntity) {
         const fx = frontX * TILE_SIZE;
@@ -353,9 +358,10 @@ export const WorldCanvas: React.FC<WorldCanvasProps> = ({
         }
       }
 
-      // Highlight key entities on mini-map
+      // Highlight key entities on mini-map (hidden monsters stay hidden until collided with)
       for (const ent of z.entities) {
-        if ((ent.kind === 'boss' || ent.kind === 'elite') && p.defeatedBosses.includes(ent.id)) {
+        const isMonster = ent.kind === 'boss' || ent.kind === 'elite';
+        if (isMonster && (p.defeatedBosses.includes(ent.id) || !p.story.flags.includes(`revealed_${ent.id}`))) {
           continue;
         }
         if (ent.kind === 'boss') ctx.fillStyle = '#ef4444';
