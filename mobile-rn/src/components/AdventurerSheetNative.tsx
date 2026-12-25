@@ -23,6 +23,7 @@ import {
   getModifier,
 } from '../../../src/engine/dnd';
 import { SLOT_LABELS, formatItemStats } from '../../../src/engine/loot';
+import { MATERIAL_ORDER, MATERIALS, getMaterialCount } from '../../../src/engine/crafting';
 import { ENEMIES, ZONE_ORDER, ZONES } from '../../../src/engine/world';
 import {
   TRAIT_META,
@@ -224,6 +225,39 @@ export const AdventurerSheetNative: React.FC<AdventurerSheetNativeProps> = ({
                     <Text style={styles.statVal}>x{player.consumables.antidote}</Text>
                     <Text style={styles.statLbl}>Antídoto</Text>
                   </View>
+                </View>
+
+                <Text style={styles.sectionTitle}>Materiais de Forja</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  {MATERIAL_ORDER.map((matId) => {
+                    const meta = MATERIALS[matId];
+                    const qty = getMaterialCount(player.materials, matId);
+                    return (
+                      <View
+                        key={matId}
+                        style={[
+                          styles.statBox,
+                          {
+                            minWidth: '30%',
+                            paddingHorizontal: 6,
+                            borderColor: qty > 0 ? meta.color : COLORS.borderSubtle,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.statVal,
+                            { color: qty > 0 ? meta.color : COLORS.textDim },
+                          ]}
+                        >
+                          x{qty}
+                        </Text>
+                        <Text style={styles.statLbl} numberOfLines={1}>
+                          {meta.shortName}
+                        </Text>
+                      </View>
+                    );
+                  })}
                 </View>
 
                 <Text style={styles.sectionTitle}>Equipamento Atual</Text>

@@ -697,6 +697,88 @@ export function buildStoryDialogue(
     };
   }
 
+  if (storyId === 'lore_templo') {
+    return {
+      currentNodeId: 'root',
+      nodes: {
+        root: {
+          id: 'root',
+          speaker: 'Tomo das Fraquezas dos Chefes',
+          role: 'Biblioteca Sagrada do Templo',
+          portraitKey: 'statue',
+          text: '"Todo grande Guardião está protegido por um Selo Rúnico: derrote primeiro o Elite da masmorra para quebrá-lo! Quanto às armas: FOGO (+40%) derrete o Lobo Alfa e Arachna; SAGRADO (+40%) destrói Vaelor e mortos-vivos; ARCANO perfura Golems e o Guardião do Espelho; GELO (+40%) é a chave para vencer Drakon!"',
+          choices: [{ label: 'Memorizar fraquezas elementais' }],
+        },
+      },
+    };
+  }
+
+  if (storyId === 'lore_builds') {
+    return {
+      currentNodeId: 'root',
+      nodes: {
+        root: {
+          id: 'root',
+          speaker: 'Grimório de Builds de Armas',
+          role: 'Arquivo Real de Thaisgard',
+          portraitKey: 'statue',
+          text: '"Os chefes de Thaisgard entram em FÚRIA abaixo de 50% de vida. Para vencê-los, colete materiais de monstros e contratos na Taverna, forje armas especializadas na Bigorna de Gorin, tempere seu equipamento até +5 e encante Runas Elementais de acordo com a masmorra!"',
+          choices: [{ label: 'Fechar grimório' }],
+        },
+      },
+    };
+  }
+
+  if (storyId === 'rowan') {
+    const alreadyHelped = story.flags.includes('rowan_welcome_gift');
+    return {
+      currentNodeId: 'root',
+      nodes: {
+        root: {
+          id: 'root',
+          speaker: 'Taverneiro Rowan',
+          role: 'Dono da Taverna do Javali Dourado',
+          portraitKey: 'innkeeper',
+          text: alreadyHelped
+            ? `Bem-vindo de volta, ${player.name}! Confira o Quadro de Contratos ali no fundo — cumprir caçadas rende pilhas de materiais raros para a Forja do Gorin.`
+            : `Ei, ${player.name}! Quer sobreviver aos novos Guardiões das masmorras? Esqueça enfrentar chefes com espada enferrujada: aceite Contratos no quadro ao lado, junte materiais e forje uma build elemental na casa do Gorin!`,
+          choices: alreadyHelped
+            ? [
+                {
+                  label: '"Qual o segredo para vencer Drakon?"',
+                  nextNodeId: 'drakon_tip',
+                },
+                { label: 'Obrigado, Rowan!' },
+              ]
+            : [
+                {
+                  label: '"Pode deixar — vou começar pelas caçadas!" (+35 gp + Poção)',
+                  nextNodeId: 'gift',
+                  grantFlag: 'rowan_welcome_gift',
+                  grantGold: 35,
+                  grantItem: 'healthPotion',
+                  grantTrait: 'astucia',
+                },
+              ],
+        },
+        gift: {
+          id: 'gift',
+          speaker: 'Taverneiro Rowan',
+          role: 'Dono da Taverna',
+          portraitKey: 'innkeeper',
+          text: 'Tome 35 moedas e uma poção por conta da casa! Lembre-se: cada masmorra agora tem um Guardião Elite que mantém o selo do Chefe — cace-o primeiro para coletar materiais raros e abrir caminho.',
+        },
+        drakon_tip: {
+          id: 'drakon_tip',
+          speaker: 'Taverneiro Rowan',
+          role: 'Dono da Taverna',
+          portraitKey: 'innkeeper',
+          text: 'Drakon resiste a Fogo (-35%) e tem 19 de CA! Forje o Gume Glacial Mata-Dragões (ou encante sua arma com Runa Glacial), tempere-a até +4 ou +5 e leve Runas SD preparadas na Bancada de Alquimia do Arquivo!',
+        },
+      },
+    };
+  }
+
   // ============================================================
   // MAIN CHARACTERS & CHARACTER DEVELOPMENT DIALOGUES
   // ============================================================

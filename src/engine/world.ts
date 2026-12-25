@@ -1,7 +1,9 @@
 import type {
+  Direction,
   EnemyTemplate,
   OmenTier,
   TileType,
+  WorldEntity,
   ZoneDefinition,
   ZoneId,
 } from '../types/game';
@@ -17,16 +19,17 @@ export const ENEMIES: Record<string, EnemyTemplate> = {
     tier: 'normal',
     encounterRarity: 'common',
     level: 1,
-    maxHp: 22,
+    maxHp: 24,
     ac: 10,
     atkBonus: 2,
     damageDice: [1, 4],
     damageBonus: 1,
-    xpReward: 22,
-    goldRange: [6, 14],
-    lootChance: 0.34,
+    xpReward: 24,
+    goldRange: [8, 16],
+    lootChance: 0.36,
     specialName: 'Mordida Rápida',
     specialEffect: 'heavy',
+    weakness: 'fogo',
     lore: 'Praga comum nos arredores de Thaisgard e nas clareiras baixas.',
     zoneHint: 'Bosque de Rook',
     signatureDropNames: ['Botas de Couro Roído'],
@@ -38,16 +41,18 @@ export const ENEMIES: Record<string, EnemyTemplate> = {
     tier: 'normal',
     encounterRarity: 'common',
     level: 2,
-    maxHp: 30,
-    ac: 10,
+    maxHp: 34,
+    ac: 11,
     atkBonus: 3,
     damageDice: [1, 6],
     damageBonus: 1,
-    xpReward: 34,
-    goldRange: [10, 20],
-    lootChance: 0.42,
+    xpReward: 36,
+    goldRange: [12, 22],
+    lootChance: 0.44,
     specialName: 'Respingo Corrosivo',
     specialEffect: 'poison',
+    weakness: 'fogo',
+    resistance: 'veneno',
     lore: 'Massa gelatinosa que dissolve armaduras descuidadas.',
     zoneHint: 'Bosque de Rook / Pântano',
     signatureDropNames: ['Anel de Gel Ácido'],
@@ -59,16 +64,17 @@ export const ENEMIES: Record<string, EnemyTemplate> = {
     tier: 'normal',
     encounterRarity: 'uncommon',
     level: 2,
-    maxHp: 34,
+    maxHp: 38,
     ac: 12,
     atkBonus: 4,
     damageDice: [1, 6],
     damageBonus: 2,
-    xpReward: 42,
-    goldRange: [14, 28],
-    lootChance: 0.5,
+    xpReward: 46,
+    goldRange: [16, 30],
+    lootChance: 0.52,
     specialName: 'Golpe Traiçoeiro',
     specialEffect: 'heavy',
+    weakness: 'fogo',
     lore: 'Batedor ágil que vasculha trilhas e ruínas em busca de relíquias.',
     zoneHint: 'Bosque de Rook / Ruínas',
     signatureDropNames: ['Adaga Serrilhada de Goblin'],
@@ -80,18 +86,20 @@ export const ENEMIES: Record<string, EnemyTemplate> = {
     tier: 'elite',
     encounterRarity: 'rare',
     level: 3,
-    maxHp: 58,
+    maxHp: 82,
     ac: 14,
     atkBonus: 6,
     damageDice: [1, 8],
     damageBonus: 3,
-    xpReward: 95,
-    goldRange: [38, 68],
-    lootChance: 0.92,
+    xpReward: 115,
+    goldRange: [44, 78],
+    lootChance: 0.94,
     specialName: 'Uivo Espectral',
     specialEffect: 'drain',
-    lore: 'Fera lendária rara que só surge sob névoa fria nas clareiras de Rook.',
-    zoneHint: 'Bosque de Rook (Raro)',
+    weakness: 'fogo',
+    resistance: 'gelo',
+    lore: 'Fera lendária rara que guarda o selo do Bosque de Rook.',
+    zoneHint: 'Bosque de Rook (Guardião)',
     signatureDropNames: ['Manto do Lobo Fantasma', 'Presa Lunar Prateada'],
   },
   alpha_wolf: {
@@ -100,18 +108,21 @@ export const ENEMIES: Record<string, EnemyTemplate> = {
     spriteKey: 'wolf',
     tier: 'boss',
     encounterRarity: 'rare',
-    level: 3,
-    maxHp: 74,
-    ac: 13,
-    atkBonus: 5,
-    damageDice: [1, 8],
+    level: 4,
+    maxHp: 125,
+    ac: 14,
+    atkBonus: 6,
+    damageDice: [2, 6],
     damageBonus: 3,
-    xpReward: 125,
-    goldRange: [48, 82],
+    xpReward: 165,
+    goldRange: [65, 110],
     lootChance: 1.0,
     specialName: 'Presas Selvagens',
     specialEffect: 'heavy',
-    lore: 'Guardião corrompido pelo Fragmento Esmeralda no fundo do Bosque.',
+    weakness: 'fogo',
+    resistance: 'veneno',
+    enrageName: 'Frenesi da Alcateia',
+    lore: 'Guardião corrompido pelo Fragmento Esmeralda. Armas de Fogo queimam sua pelagem ancestral.',
     zoneHint: 'Bosque de Rook (Chefe)',
     signatureDropNames: ['Lâmina da Presa Alfa', 'Anel do Uivo Verde'],
   },
@@ -121,19 +132,21 @@ export const ENEMIES: Record<string, EnemyTemplate> = {
     spriteKey: 'astral_stalker',
     tier: 'elite',
     encounterRarity: 'rare',
-    level: 4,
-    maxHp: 78,
-    ac: 14,
-    atkBonus: 6,
+    level: 5,
+    maxHp: 108,
+    ac: 15,
+    atkBonus: 7,
     damageDice: [1, 10],
-    damageBonus: 3,
-    xpReward: 130,
-    goldRange: [45, 80],
-    lootChance: 0.92,
+    damageBonus: 4,
+    xpReward: 155,
+    goldRange: [56, 94],
+    lootChance: 0.94,
     specialName: 'Raio do Eclipse',
     specialEffect: 'drain',
+    weakness: 'arcano',
+    resistance: 'sombra',
     lore: 'Autômato arcano raríssimo que vigia os segredos astronômicos do Observatório.',
-    zoneHint: 'Ruínas / Santuário (Raro)',
+    zoneHint: 'Ruínas / Santuário (Guardião)',
     signatureDropNames: ['Grimório do Observatório', 'Capuz do Eclipse'],
   },
   skeleton: {
@@ -143,16 +156,18 @@ export const ENEMIES: Record<string, EnemyTemplate> = {
     tier: 'normal',
     encounterRarity: 'common',
     level: 4,
-    maxHp: 52,
+    maxHp: 58,
     ac: 13,
     atkBonus: 5,
     damageDice: [1, 8],
     damageBonus: 2,
-    xpReward: 62,
-    goldRange: [20, 38],
-    lootChance: 0.48,
+    xpReward: 68,
+    goldRange: [22, 42],
+    lootChance: 0.5,
     specialName: 'Corte Ósseo',
     specialEffect: 'heavy',
+    weakness: 'sagrado',
+    resistance: 'veneno',
     lore: 'Antigo soldado de Thaisgard erguido pela necromancia de Vaelor.',
     zoneHint: 'Ruínas / Cripta de Carlin',
     signatureDropNames: ['Escudo de Ossos Antigos'],
@@ -164,16 +179,18 @@ export const ENEMIES: Record<string, EnemyTemplate> = {
     tier: 'normal',
     encounterRarity: 'uncommon',
     level: 5,
-    maxHp: 64,
-    ac: 13,
+    maxHp: 72,
+    ac: 14,
     atkBonus: 6,
     damageDice: [1, 8],
     damageBonus: 3,
-    xpReward: 80,
-    goldRange: [26, 48],
-    lootChance: 0.56,
+    xpReward: 88,
+    goldRange: [30, 54],
+    lootChance: 0.58,
     specialName: 'Toque Drenante',
     specialEffect: 'drain',
+    weakness: 'sagrado',
+    resistance: 'sombra',
     lore: 'Criatura faminta que suga calor e vitalidade nas galerias escuras.',
     zoneHint: 'Cripta de Carlin',
     signatureDropNames: ['Anel Sanguinário da Cripta'],
@@ -185,18 +202,20 @@ export const ENEMIES: Record<string, EnemyTemplate> = {
     tier: 'elite',
     encounterRarity: 'rare',
     level: 6,
-    maxHp: 108,
+    maxHp: 142,
     ac: 16,
-    atkBonus: 7,
+    atkBonus: 8,
     damageDice: [2, 6],
     damageBonus: 4,
-    xpReward: 175,
-    goldRange: [65, 110],
-    lootChance: 0.94,
+    xpReward: 205,
+    goldRange: [78, 130],
+    lootChance: 0.95,
     specialName: 'Investida Fantasma',
     specialEffect: 'drain',
-    lore: 'Paladino jurado ao Rei Aldor que patrulha eternamente a Cripta.',
-    zoneHint: 'Cripta de Carlin (Raro)',
+    weakness: 'sagrado',
+    resistance: 'sombra',
+    lore: 'Paladino jurado ao Rei Aldor que mantém o selo protetor da Cripta de Carlin.',
+    zoneHint: 'Cripta de Carlin (Guardião)',
     signatureDropNames: ['Peitoral do Cavaleiro Espectral'],
   },
   necromancer: {
@@ -205,18 +224,21 @@ export const ENEMIES: Record<string, EnemyTemplate> = {
     spriteKey: 'necromancer',
     tier: 'boss',
     encounterRarity: 'rare',
-    level: 6,
-    maxHp: 122,
-    ac: 14,
-    atkBonus: 7,
-    damageDice: [2, 6],
+    level: 7,
+    maxHp: 205,
+    ac: 15,
+    atkBonus: 8,
+    damageDice: [2, 8],
     damageBonus: 4,
-    xpReward: 230,
-    goldRange: [88, 138],
+    xpReward: 295,
+    goldRange: [115, 175],
     lootChance: 1.0,
     specialName: 'Morte Súbita',
     specialEffect: 'drain',
-    lore: 'Ex-conselheiro real que partiu a Coroa de Solstício e guarda a Safira.',
+    weakness: 'sagrado',
+    resistance: 'sombra',
+    enrageName: 'Pacto da Morte Súbita',
+    lore: 'Ex-conselheiro real que guarda a Safira. Apenas armas Sagradas ou bem temperadas quebram sua magia.',
     zoneHint: 'Cripta de Carlin (Chefe)',
     signatureDropNames: ['Cajado Profano de Vaelor', 'Manto da Safira Quebrada'],
   },
@@ -227,16 +249,18 @@ export const ENEMIES: Record<string, EnemyTemplate> = {
     tier: 'normal',
     encounterRarity: 'common',
     level: 6,
-    maxHp: 88,
-    ac: 13,
-    atkBonus: 6,
+    maxHp: 96,
+    ac: 14,
+    atkBonus: 7,
     damageDice: [1, 10],
     damageBonus: 3,
-    xpReward: 105,
-    goldRange: [34, 62],
-    lootChance: 0.54,
+    xpReward: 118,
+    goldRange: [38, 70],
+    lootChance: 0.56,
     specialName: 'Esmagamento Lamacento',
     specialEffect: 'poison',
+    weakness: 'fogo',
+    resistance: 'veneno',
     lore: 'Brutamontes coberto de musgo ácido que espreita as pontes de Venore.',
     zoneHint: 'Pântano de Venore',
     signatureDropNames: ['Clava Pesada do Brejo'],
@@ -248,18 +272,20 @@ export const ENEMIES: Record<string, EnemyTemplate> = {
     tier: 'elite',
     encounterRarity: 'rare',
     level: 7,
-    maxHp: 138,
-    ac: 15,
-    atkBonus: 8,
+    maxHp: 176,
+    ac: 16,
+    atkBonus: 9,
     damageDice: [2, 6],
     damageBonus: 5,
-    xpReward: 220,
-    goldRange: [80, 135],
-    lootChance: 0.95,
+    xpReward: 255,
+    goldRange: [95, 155],
+    lootChance: 0.96,
     specialName: 'Bafo Venenoso Triplo',
     specialEffect: 'poison',
-    lore: 'Monstruosidade bicéfala raríssima das águas mais fundas do Pântano.',
-    zoneHint: 'Pântano de Venore (Raro)',
+    weakness: 'fogo',
+    resistance: 'veneno',
+    lore: 'Monstruosidade bicéfala que protege a travessia do Pântano de Venore.',
+    zoneHint: 'Pântano de Venore (Guardião)',
     signatureDropNames: ['Escudo de Escamas da Hidra'],
   },
   giant_spider: {
@@ -268,18 +294,21 @@ export const ENEMIES: Record<string, EnemyTemplate> = {
     spriteKey: 'spider',
     tier: 'boss',
     encounterRarity: 'rare',
-    level: 7,
-    maxHp: 158,
-    ac: 15,
-    atkBonus: 8,
-    damageDice: [2, 6],
+    level: 8,
+    maxHp: 265,
+    ac: 16,
+    atkBonus: 9,
+    damageDice: [2, 8],
     damageBonus: 5,
-    xpReward: 295,
-    goldRange: [115, 175],
+    xpReward: 365,
+    goldRange: [145, 220],
     lootChance: 1.0,
     specialName: 'Peçonha Mortal',
     specialEffect: 'poison',
-    lore: 'A temida caçadora de Venore, guardiã do Fragmento Rubi.',
+    weakness: 'fogo',
+    resistance: 'veneno',
+    enrageName: 'Fúria Aracnídea',
+    lore: 'A temida caçadora de Venore, guardiã do Fragmento Rubi. Fogo incinera sua carapaça.',
     zoneHint: 'Pântano de Venore (Chefe)',
     signatureDropNames: ['Besta Peçonhenta de Arachna', 'Botas de Seda Sombria'],
   },
@@ -289,17 +318,19 @@ export const ENEMIES: Record<string, EnemyTemplate> = {
     spriteKey: 'crystal_golem',
     tier: 'normal',
     encounterRarity: 'uncommon',
-    level: 6,
-    maxHp: 102,
-    ac: 16,
-    atkBonus: 7,
+    level: 7,
+    maxHp: 118,
+    ac: 17,
+    atkBonus: 8,
     damageDice: [1, 10],
     damageBonus: 4,
-    xpReward: 132,
-    goldRange: [44, 78],
-    lootChance: 0.62,
+    xpReward: 150,
+    goldRange: [52, 88],
+    lootChance: 0.64,
     specialName: 'Impacto Sísmico',
     specialEffect: 'heavy',
+    weakness: 'arcano',
+    resistance: 'fogo',
     lore: 'Guardião mineral ativado quando invasores perturbam os trilhos de Kazordoon.',
     zoneHint: 'Minas de Kazordoon',
     signatureDropNames: ['Martelo Rúnico de Kazordoon', 'Elmo de Quartzo Anão'],
@@ -311,18 +342,20 @@ export const ENEMIES: Record<string, EnemyTemplate> = {
     tier: 'elite',
     encounterRarity: 'rare',
     level: 8,
-    maxHp: 164,
-    ac: 16,
-    atkBonus: 9,
+    maxHp: 205,
+    ac: 17,
+    atkBonus: 10,
     damageDice: [2, 8],
     damageBonus: 5,
-    xpReward: 270,
-    goldRange: [105, 165],
+    xpReward: 315,
+    goldRange: [120, 190],
     lootChance: 0.96,
     specialName: 'Descarga Cristalina',
     specialEffect: 'burn',
+    weakness: 'arcano',
+    resistance: 'gelo',
     lore: 'Serpente dracônica raríssima que dorme sob veios de ametista pura.',
-    zoneHint: 'Minas de Kazordoon (Raro)',
+    zoneHint: 'Minas de Kazordoon (Guardião)',
     signatureDropNames: ['Coroa de Ametista do Wyrm'],
   },
   sanctuary_warden: {
@@ -331,18 +364,21 @@ export const ENEMIES: Record<string, EnemyTemplate> = {
     spriteKey: 'sanctuary_warden',
     tier: 'boss',
     encounterRarity: 'rare',
-    level: 8,
-    maxHp: 178,
-    ac: 16,
-    atkBonus: 9,
-    damageDice: [2, 8],
+    level: 9,
+    maxHp: 295,
+    ac: 17,
+    atkBonus: 10,
+    damageDice: [2, 10],
     damageBonus: 5,
-    xpReward: 330,
-    goldRange: [125, 190],
+    xpReward: 410,
+    goldRange: [155, 240],
     lootChance: 1.0,
     specialName: 'Julgamento Prateado',
     specialEffect: 'drain',
-    lore: 'Sentinela sagrada deixada pelo Rei Aldor para testar quem busca a verdade.',
+    weakness: 'arcano',
+    resistance: 'sagrado',
+    enrageName: 'Julgamento Absoluto',
+    lore: 'Sentinela sagrada deixada pelo Rei Aldor. Magia e lâminas Arcanas perfuram sua égide.',
     zoneHint: 'Santuário Submerso (Chefe)',
     signatureDropNames: ['Aegis do Espelho Real'],
   },
@@ -352,17 +388,19 @@ export const ENEMIES: Record<string, EnemyTemplate> = {
     spriteKey: 'dark_knight',
     tier: 'normal',
     encounterRarity: 'common',
-    level: 8,
-    maxHp: 126,
-    ac: 16,
-    atkBonus: 8,
+    level: 9,
+    maxHp: 145,
+    ac: 17,
+    atkBonus: 9,
     damageDice: [2, 6],
-    damageBonus: 4,
-    xpReward: 168,
-    goldRange: [56, 98],
-    lootChance: 0.62,
+    damageBonus: 5,
+    xpReward: 195,
+    goldRange: [68, 115],
+    lootChance: 0.66,
     specialName: 'Corte Sombrio',
     specialEffect: 'heavy',
+    weakness: 'sagrado',
+    resistance: 'sombra',
     lore: 'Guarda juramentado da cidadela vulcânica de Drakoria.',
     zoneHint: 'Fortaleza de Drakoria',
     signatureDropNames: ['Espada Abissal de Obsidiana'],
@@ -373,19 +411,21 @@ export const ENEMIES: Record<string, EnemyTemplate> = {
     spriteKey: 'demon',
     tier: 'elite',
     encounterRarity: 'rare',
-    level: 9,
-    maxHp: 168,
-    ac: 16,
-    atkBonus: 9,
+    level: 10,
+    maxHp: 225,
+    ac: 17,
+    atkBonus: 10,
     damageDice: [2, 8],
-    damageBonus: 5,
-    xpReward: 265,
-    goldRange: [95, 155],
-    lootChance: 0.92,
+    damageBonus: 6,
+    xpReward: 340,
+    goldRange: [120, 195],
+    lootChance: 0.96,
     specialName: 'Chama do Abismo',
     specialEffect: 'burn',
-    lore: 'Espírito infernal raríssimo nascido do magma sob o trono de Drakon.',
-    zoneHint: 'Fortaleza de Drakoria (Raro)',
+    weakness: 'gelo',
+    resistance: 'fogo',
+    lore: 'Espírito infernal que sela a ponte de magma rumo ao trono de Drakon.',
+    zoneHint: 'Fortaleza de Drakoria (Guardião)',
     signatureDropNames: ['Peitoral de Magma Vivo'],
   },
   red_dragon: {
@@ -394,18 +434,21 @@ export const ENEMIES: Record<string, EnemyTemplate> = {
     spriteKey: 'dragon',
     tier: 'boss',
     encounterRarity: 'rare',
-    level: 10,
-    maxHp: 245,
-    ac: 17,
-    atkBonus: 10,
-    damageDice: [2, 10],
-    damageBonus: 6,
-    xpReward: 540,
-    goldRange: [240, 380],
+    level: 12,
+    maxHp: 440,
+    ac: 19,
+    atkBonus: 12,
+    damageDice: [3, 8],
+    damageBonus: 7,
+    xpReward: 720,
+    goldRange: [320, 500],
     lootChance: 1.0,
     specialName: 'Sopro Dracônico',
     specialEffect: 'burn',
-    lore: 'Drakon, o soberano das cinzas que guarda o destino final da Coroa de Solstício.',
+    weakness: 'gelo',
+    resistance: 'fogo',
+    enrageName: 'Cataclismo de Drakon',
+    lore: 'Drakon, o soberano das cinzas. Exige uma build forjada e temperada (especialmente Gelo) para ser derrotado!',
     zoneHint: 'Fortaleza de Drakoria (Chefe Final)',
     signatureDropNames: [
       'Relíquia: Lâmina Incineradora de Drakon',
@@ -468,6 +511,20 @@ export const BLOCKING_TILES = new Set<TileType>([
   'crystal_wall',
 ]);
 
+// Solid terrain that blocks monster line-of-sight (open water/lava/fences do not block sight)
+export const SIGHT_BLOCKING_TILES = new Set<TileType>([
+  'tree',
+  'roof_red',
+  'roof_blue',
+  'house_wall',
+  'stone_wall',
+  'torch_wall',
+  'obsidian_wall',
+  'locked_gate',
+  'ruins_pillar',
+  'crystal_wall',
+]);
+
 // Notice: roads ('path', 'cobble', 'bridge', 'mine_rail', 'carpet', 'wood_floor', 'rune_tile') are SAFE from wild ambushes!
 export const ENCOUNTER_TILES = new Set<TileType>([
   'tall_grass',
@@ -479,18 +536,82 @@ export const ENCOUNTER_TILES = new Set<TileType>([
   'sanctuary_floor',
 ]);
 
-function parseMap(rows: string[]): TileType[][] {
-  return rows.slice(0, MAP_HEIGHT).map((row) => {
-    const normalized = row.padEnd(MAP_WIDTH, row[row.length - 1] || '.').slice(0, MAP_WIDTH);
+function parseMap(rows: string[], width = MAP_WIDTH, height = MAP_HEIGHT): TileType[][] {
+  return rows.slice(0, height).map((row) => {
+    const normalized = row.padEnd(width, row[row.length - 1] || '.').slice(0, width);
     return normalized.split('').map((ch) => CHAR_TO_TILE[ch] ?? 'grass');
   });
 }
 
+const HOUSE_WIDTH = 18;
+const HOUSE_HEIGHT = 12;
+
+// Cozy 18x12 Enterable House Interiors inside Vila de Thaisgard
+const CASA_TEMPLO_ROWS = [
+  'WWWWtWWWWWWWWtWWWW',
+  'WqqqqqqqaaqqqqqqqW',
+  'WqqUooooaaaoooUqqW',
+  'WqooooooaaaoooooqW',
+  'WqooouooaaaoouooqW',
+  'WqooooooaaaoooooqW',
+  'WqooooooaaaoooooqW',
+  'WqooUoooaaaooUooqW',
+  'WqqoooooaaaooooqqW',
+  'WqqqqqqqaaqqqqqqqW',
+  'WoooooooaaaooooooW',
+  'WWWWWWWWDDWWWWWWWW',
+];
+
+const CASA_FORJA_ROWS = [
+  'WWWWtWWWWWWWWtWWWW',
+  'WssFssssssssssFssW',
+  'WsssoooooooooosssW',
+  'WsssoooocccooosssW',
+  'WsssoooocccooosssW',
+  'WsssoooocccooosssW',
+  'WsssoooooooooosssW',
+  'WsssoooaaaaooosssW',
+  'WsssoooaaaaooosssW',
+  'WssssssaaaassssssW',
+  'WssssssaaaassssssW',
+  'WWWWWWWWDDWWWWWWWW',
+];
+
+const CASA_TAVERNA_ROWS = [
+  'WWWWtWWWWWWWWtWWWW',
+  'WooooFoooooooooooW',
+  'WooooooooooooooooW',
+  'WoooaaaoooooaaaooW',
+  'WoooaaaoooooaaaooW',
+  'WooooooooooooooooW',
+  'WoooooaaaaaaaooooW',
+  'WoooooaaaaaaaooooW',
+  'WooooooooooooooooW',
+  'WoooooooaaaooooooW',
+  'WoooooooaaaooooooW',
+  'WWWWWWWWDDWWWWWWWW',
+];
+
+const CASA_ARQUIVO_ROWS = [
+  'WWWWtWWWWWWWWtWWWW',
+  'WooooouuuuuuoooooW',
+  'WooooooooooooooooW',
+  'WoooaaaoooooaaaooW',
+  'WoooaaaoooooaaaooW',
+  'WooooooooooooooooW',
+  'WoooaaaoooooaaaooW',
+  'WoooaaaoooooaaaooW',
+  'WooooooooooooooooW',
+  'WoooooooaaaooooooW',
+  'WoooooooaaaooooooW',
+  'WWWWWWWWDDWWWWWWWW',
+];
+
 // ============================================================
-// 8 INTERCONNECTED 28x20 SCROLLABLE ZONES
+// 8 INTERCONNECTED 28x20 SCROLLABLE ZONES + 4 ENTERABLE HOUSES
 // ============================================================
 
-// 1. VILA DE THAISGARD (Safe Hub — 3 exits: North->Bosque, West->Ruínas, East->Cripta)
+// 1. VILA DE THAISGARD (Safe Hub — 3 world exits + 4 enterable houses!)
 const VILA_ROWS = [
   'TTTTTTTTTTTTTPTTTTTTTTTTTTTT',
   'T...f........p........f....T',
@@ -508,9 +629,9 @@ const VILA_ROWS = [
   'T..f..p......p......p..f...T',
   'T.BBBBB......p......RRRRR..T',
   'T.HHDHH..ww..p..ww..HHDHH..T',
-  'T...p...wwww=p=wwww...p....T',
-  'T...f....ww..p..ww....f....T',
-  'T......#####ppp#####.......T',
+  'T...ppppwwww=p=wwwwpppp....T',
+  'T...f..p.ww..p..ww.p..f....T',
+  'T......ppppppppppppp.......T',
   'TTTTTTTTTTTTTTTTTTTTTTTTTTTT',
 ];
 
@@ -722,6 +843,39 @@ export const ZONES: Record<ZoneId, ZoneDefinition> = {
         targetY: 10,
         label: 'Cripta de Carlin (Leste)',
       },
+      // 4 Enterable Houses inside Vila de Thaisgard!
+      {
+        x: 4,
+        y: 4,
+        targetZone: 'casa_templo',
+        targetX: 8,
+        targetY: 10,
+        label: 'Templo da Luz',
+      },
+      {
+        x: 22,
+        y: 4,
+        targetZone: 'casa_forja',
+        targetX: 8,
+        targetY: 10,
+        label: 'Forja & Builds',
+      },
+      {
+        x: 4,
+        y: 15,
+        targetZone: 'casa_taverna',
+        targetX: 8,
+        targetY: 10,
+        label: 'Taverna & Contratos',
+      },
+      {
+        x: 22,
+        y: 15,
+        targetZone: 'casa_arquivo',
+        targetX: 8,
+        targetY: 10,
+        label: 'Arquivo & Alquimia',
+      },
     ],
     entities: [
       {
@@ -732,24 +886,6 @@ export const ZONES: Record<ZoneId, ZoneDefinition> = {
         y: 7,
         spriteKey: 'captain',
         storyId: 'aldric',
-      },
-      {
-        id: 'npc_lyra',
-        kind: 'npc_healer',
-        name: 'Sacerdotisa Lyra',
-        x: 4,
-        y: 5,
-        spriteKey: 'healer',
-        dialogue: 'Que a luz de Solstício cure suas feridas. HP e MP restaurados!',
-      },
-      {
-        id: 'npc_gorin',
-        kind: 'npc_merchant',
-        name: 'Ferreiro Gorin',
-        x: 22,
-        y: 5,
-        spriteKey: 'merchant',
-        dialogue: 'Minhas lâminas e poções resistem até ao fogo de Drakoria!',
       },
       {
         id: 'lore_crown',
@@ -765,7 +901,7 @@ export const ZONES: Record<ZoneId, ZoneDefinition> = {
         kind: 'clue',
         name: 'Pergaminho do Arquivo Real',
         x: 4,
-        y: 16,
+        y: 17,
         spriteKey: 'clue_note',
         storyId: 'clue_vila_sigilo',
       },
@@ -777,7 +913,236 @@ export const ZONES: Record<ZoneId, ZoneDefinition> = {
         y: 6,
         spriteKey: 'sign',
         dialogue:
-          'NORTE: Bosque de Rook (Nv. 1–3) • OESTE: Ruínas do Observatório (Nv. 2–4) • LESTE: Cripta de Carlin (Nv. 3–6). Caminhos de terra são seguros!',
+          'ENTRE NAS 4 CASAS DA VILA! Templo (NO), Forja de Builds (NE), Taverna/Contratos (SO), Arquivo/Alquimia (SE). Saídas: NORTE Bosque · OESTE Ruínas · LESTE Cripta.',
+      },
+    ],
+    enemyPool: [],
+  },
+
+  casa_templo: {
+    id: 'casa_templo',
+    name: 'Templo da Luz',
+    subtitle: 'Santuário da Sacerdotisa Lyra',
+    recommendedLevel: 'Seguro',
+    dangerTier: 0,
+    baseDC: 11,
+    encounterRate: 0,
+    graceSteps: 0,
+    width: HOUSE_WIDTH,
+    height: HOUSE_HEIGHT,
+    tiles: parseMap(CASA_TEMPLO_ROWS, HOUSE_WIDTH, HOUSE_HEIGHT),
+    ambientTint: 'rgba(253, 224, 71, 0.06)',
+    particleStyle: 'fireflies',
+    portals: [
+      { x: 8, y: 11, targetZone: 'vila', targetX: 4, targetY: 5, label: 'Sair p/ Vila' },
+      { x: 9, y: 11, targetZone: 'vila', targetX: 4, targetY: 5, label: 'Sair p/ Vila' },
+    ],
+    entities: [
+      {
+        id: 'npc_lyra',
+        kind: 'npc_healer',
+        name: 'Sacerdotisa Lyra',
+        x: 8,
+        y: 3,
+        spriteKey: 'healer',
+        dialogue: 'Que a luz de Solstício cure suas feridas. HP e MP restaurados!',
+      },
+      {
+        id: 'lore_templo',
+        kind: 'lore_stone',
+        name: 'Tomo das Fraquezas dos Chefes',
+        x: 4,
+        y: 4,
+        spriteKey: 'statue',
+        storyId: 'lore_templo',
+      },
+      {
+        id: 'chest_templo_1',
+        kind: 'chest',
+        name: 'Relicário do Templo',
+        x: 14,
+        y: 3,
+        spriteKey: 'chest',
+        dc: 11,
+        checkStat: 'wis',
+      },
+      {
+        id: 'shrine_templo_1',
+        kind: 'shrine',
+        name: 'Altar da Bênção Solar',
+        x: 14,
+        y: 8,
+        spriteKey: 'shrine',
+        dc: 11,
+        checkStat: 'wis',
+      },
+    ],
+    enemyPool: [],
+  },
+
+  casa_forja: {
+    id: 'casa_forja',
+    name: 'Forja do Ferreiro Gorin',
+    subtitle: 'Oficina de Builds, Têmpera e Runas',
+    recommendedLevel: 'Seguro',
+    dangerTier: 0,
+    baseDC: 12,
+    encounterRate: 0,
+    graceSteps: 0,
+    width: HOUSE_WIDTH,
+    height: HOUSE_HEIGHT,
+    tiles: parseMap(CASA_FORJA_ROWS, HOUSE_WIDTH, HOUSE_HEIGHT),
+    ambientTint: 'rgba(251, 146, 60, 0.08)',
+    particleStyle: 'embers',
+    portals: [
+      { x: 8, y: 11, targetZone: 'vila', targetX: 22, targetY: 5, label: 'Sair p/ Vila' },
+      { x: 9, y: 11, targetZone: 'vila', targetX: 22, targetY: 5, label: 'Sair p/ Vila' },
+    ],
+    entities: [
+      {
+        id: 'forge_anvil_main',
+        kind: 'forge_anvil',
+        name: 'Bigorna Rúnica de Solstício',
+        x: 9,
+        y: 4,
+        spriteKey: 'forge_anvil',
+      },
+      {
+        id: 'npc_gorin',
+        kind: 'npc_merchant',
+        name: 'Ferreiro Gorin',
+        x: 5,
+        y: 4,
+        spriteKey: 'merchant',
+        dialogue: 'Use a Bigorna Rúnica ao lado para forjar builds elementais e temperar suas armas até +5!',
+      },
+      {
+        id: 'chest_forja_1',
+        kind: 'chest',
+        name: 'Cofre de Minérios',
+        x: 14,
+        y: 4,
+        spriteKey: 'chest',
+        dc: 12,
+        checkStat: 'str',
+      },
+      {
+        id: 'sign_forja',
+        kind: 'sign',
+        name: 'Manual da Forja',
+        x: 13,
+        y: 8,
+        spriteKey: 'sign',
+        dialogue:
+          'DICA DE BUILD: Fogo derrete Feras/Aranhas (+40%), Sagrado destrói Mortos-Vivos (+40%), Arcano perfura Golems e Gelo vence Drakon!',
+      },
+    ],
+    enemyPool: [],
+  },
+
+  casa_taverna: {
+    id: 'casa_taverna',
+    name: 'Taverna do Javali Dourado',
+    subtitle: 'Rumores e Contratos de Caça',
+    recommendedLevel: 'Seguro',
+    dangerTier: 0,
+    baseDC: 12,
+    encounterRate: 0,
+    graceSteps: 0,
+    width: HOUSE_WIDTH,
+    height: HOUSE_HEIGHT,
+    tiles: parseMap(CASA_TAVERNA_ROWS, HOUSE_WIDTH, HOUSE_HEIGHT),
+    ambientTint: 'rgba(245, 158, 11, 0.08)',
+    particleStyle: 'dust',
+    portals: [
+      { x: 8, y: 11, targetZone: 'vila', targetX: 4, targetY: 16, label: 'Sair p/ Vila' },
+      { x: 9, y: 11, targetZone: 'vila', targetX: 4, targetY: 16, label: 'Sair p/ Vila' },
+    ],
+    entities: [
+      {
+        id: 'npc_rowan',
+        kind: 'npc_story',
+        name: 'Taverneiro Rowan',
+        x: 5,
+        y: 4,
+        spriteKey: 'innkeeper',
+        storyId: 'rowan',
+      },
+      {
+        id: 'bounty_board_main',
+        kind: 'bounty_board',
+        name: 'Quadro de Contratos de Caça',
+        x: 12,
+        y: 3,
+        spriteKey: 'bounty_board',
+      },
+      {
+        id: 'chest_taverna_1',
+        kind: 'chest',
+        name: 'Baú do Contrabandista',
+        x: 15,
+        y: 8,
+        spriteKey: 'chest',
+        dc: 13,
+        checkStat: 'dex',
+      },
+    ],
+    enemyPool: [],
+  },
+
+  casa_arquivo: {
+    id: 'casa_arquivo',
+    name: 'Arquivo Real & Casa do Herói',
+    subtitle: 'Alquimia, Descanso e Grimórios',
+    recommendedLevel: 'Seguro',
+    dangerTier: 0,
+    baseDC: 12,
+    encounterRate: 0,
+    graceSteps: 0,
+    width: HOUSE_WIDTH,
+    height: HOUSE_HEIGHT,
+    tiles: parseMap(CASA_ARQUIVO_ROWS, HOUSE_WIDTH, HOUSE_HEIGHT),
+    ambientTint: 'rgba(56, 189, 248, 0.07)',
+    particleStyle: 'dust',
+    portals: [
+      { x: 8, y: 11, targetZone: 'vila', targetX: 22, targetY: 16, label: 'Sair p/ Vila' },
+      { x: 9, y: 11, targetZone: 'vila', targetX: 22, targetY: 16, label: 'Sair p/ Vila' },
+    ],
+    entities: [
+      {
+        id: 'alchemy_bench_main',
+        kind: 'alchemy_bench',
+        name: 'Bancada de Alquimia',
+        x: 5,
+        y: 4,
+        spriteKey: 'alchemy_bench',
+      },
+      {
+        id: 'lore_builds',
+        kind: 'lore_stone',
+        name: 'Grimório de Builds de Armas',
+        x: 9,
+        y: 3,
+        spriteKey: 'statue',
+        storyId: 'lore_builds',
+      },
+      {
+        id: 'bed_rest_main',
+        kind: 'bed_rest',
+        name: 'Cama de Descanso',
+        x: 14,
+        y: 4,
+        spriteKey: 'bed_rest',
+      },
+      {
+        id: 'chest_arquivo_1',
+        kind: 'chest',
+        name: 'Baú do Arquivo Real',
+        x: 14,
+        y: 8,
+        spriteKey: 'chest',
+        dc: 12,
+        checkStat: 'int',
       },
     ],
     enemyPool: [],
@@ -864,6 +1229,15 @@ export const ZONES: Record<ZoneId, ZoneDefinition> = {
         checkStat: 'wis',
       },
       {
+        id: 'elite_bosque_guardian',
+        kind: 'elite',
+        name: 'Lobo Fantasma Prateado',
+        x: 13,
+        y: 8,
+        spriteKey: 'phantom_wolf',
+        enemyTemplateId: 'phantom_wolf',
+      },
+      {
         id: 'boss_alpha_wolf',
         kind: 'boss',
         name: 'Lobo Alfa de Rook',
@@ -871,6 +1245,9 @@ export const ZONES: Record<ZoneId, ZoneDefinition> = {
         y: 3,
         spriteKey: 'wolf',
         enemyTemplateId: 'alpha_wolf',
+        requiredBossDefeated: 'elite_bosque_guardian',
+        sealMessage:
+          'Um selo selvagem protege o Lobo Alfa! Derrote primeiro o Guardião Lobo Fantasma na ponte central do Bosque.',
       },
     ],
     enemyPool: ['giant_rat', 'slime', 'goblin', 'phantom_wolf'],
@@ -1090,6 +1467,15 @@ export const ZONES: Record<ZoneId, ZoneDefinition> = {
         checkStat: 'int',
       },
       {
+        id: 'elite_cripta_guardian',
+        kind: 'elite',
+        name: 'Cavaleiro Espectral',
+        x: 20,
+        y: 10,
+        spriteKey: 'spectral_knight',
+        enemyTemplateId: 'spectral_knight',
+      },
+      {
         id: 'boss_vaelor',
         kind: 'boss',
         name: 'Necromante Vaelor',
@@ -1097,6 +1483,9 @@ export const ZONES: Record<ZoneId, ZoneDefinition> = {
         y: 3,
         spriteKey: 'necromancer',
         enemyTemplateId: 'necromancer',
+        requiredBossDefeated: 'elite_cripta_guardian',
+        sealMessage:
+          'Uma barreira necromântica protege Vaelor! Derrote primeiro o Cavaleiro Espectral na ala leste da Cripta para quebrar o selo.',
       },
     ],
     enemyPool: ['skeleton', 'ghoul', 'spectral_knight'],
@@ -1191,6 +1580,15 @@ export const ZONES: Record<ZoneId, ZoneDefinition> = {
         checkStat: 'wis',
       },
       {
+        id: 'elite_pantano_guardian',
+        kind: 'elite',
+        name: 'Hidra do Lodo',
+        x: 13,
+        y: 12,
+        spriteKey: 'mire_hydra',
+        enemyTemplateId: 'mire_hydra',
+      },
+      {
         id: 'boss_arachna',
         kind: 'boss',
         name: 'Matriarca Arachna',
@@ -1198,6 +1596,9 @@ export const ZONES: Record<ZoneId, ZoneDefinition> = {
         y: 3,
         spriteKey: 'spider',
         enemyTemplateId: 'giant_spider',
+        requiredBossDefeated: 'elite_pantano_guardian',
+        sealMessage:
+          'Teias rúnicas selam o covil de Arachna! Derrote primeiro a Hidra do Lodo nas águas centrais do Pântano.',
       },
     ],
     enemyPool: ['slime', 'swamp_troll', 'mire_hydra'],
@@ -1303,6 +1704,15 @@ export const ZONES: Record<ZoneId, ZoneDefinition> = {
         spriteKey: 'crystal_golem',
         enemyTemplateId: 'crystal_golem',
       },
+      {
+        id: 'elite_wyrm_minas',
+        kind: 'elite',
+        name: 'Wyrm de Ametista',
+        x: 13,
+        y: 16,
+        spriteKey: 'amethyst_wyrm',
+        enemyTemplateId: 'amethyst_wyrm',
+      },
     ],
     enemyPool: ['skeleton', 'crystal_golem', 'amethyst_wyrm'],
     encounterTable: [
@@ -1378,6 +1788,15 @@ export const ZONES: Record<ZoneId, ZoneDefinition> = {
         checkStat: 'wis',
       },
       {
+        id: 'elite_santuario_guard',
+        kind: 'elite',
+        name: 'Sentinela Astral',
+        x: 13,
+        y: 12,
+        spriteKey: 'astral_stalker',
+        enemyTemplateId: 'astral_stalker',
+      },
+      {
         id: 'boss_sanctuary_warden',
         kind: 'boss',
         name: 'Guardião do Espelho',
@@ -1385,6 +1804,9 @@ export const ZONES: Record<ZoneId, ZoneDefinition> = {
         y: 4,
         spriteKey: 'sanctuary_warden',
         enemyTemplateId: 'sanctuary_warden',
+        requiredBossDefeated: 'elite_santuario_guard',
+        sealMessage:
+          'O Guardião do Espelho permanece imóvel atrás do selo! Vença primeiro a Sentinela Astral na entrada do Santuário.',
       },
     ],
     enemyPool: ['spectral_knight', 'astral_stalker', 'amethyst_wyrm'],
@@ -1483,6 +1905,9 @@ export const ZONES: Record<ZoneId, ZoneDefinition> = {
         y: 3,
         spriteKey: 'dragon',
         enemyTemplateId: 'red_dragon',
+        requiredBossDefeated: 'elite_demon_1',
+        sealMessage:
+          'O Trono de Drakon arde sob um selo vulcânico! Derrote primeiro o Demônio Ígneo na ponte de magma.',
       },
     ],
     enemyPool: ['dark_knight', 'fire_demon'],
@@ -1536,3 +1961,103 @@ export function pickWeightedEncounter(
   }
   return ENEMIES[adjusted[0].enemyId] ?? null;
 }
+
+/**
+ * Integer Bresenham line-of-sight check between two grid tiles.
+ * Returns false if any intermediate tile is a solid sight-blocking wall/tree/pillar.
+ */
+export function hasLineOfSight(
+  zone: ZoneDefinition,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number
+): boolean {
+  let cx = x0;
+  let cy = y0;
+  const dx = Math.abs(x1 - x0);
+  const dy = Math.abs(y1 - y0);
+  const sx = x0 < x1 ? 1 : -1;
+  const sy = y0 < y1 ? 1 : -1;
+  let err = dx - dy;
+
+  while (cx !== x1 || cy !== y1) {
+    const e2 = err * 2;
+    if (e2 > -dy) {
+      err -= dy;
+      cx += sx;
+    }
+    if (e2 < dx) {
+      err += dx;
+      cy += sy;
+    }
+    if (cx === x1 && cy === y1) break;
+    if (cy < 0 || cy >= zone.height || cx < 0 || cx >= zone.width) return false;
+    if (SIGHT_BLOCKING_TILES.has(zone.tiles[cy][cx])) return false;
+  }
+
+  return true;
+}
+
+export function getDirectionToward(
+  fromX: number,
+  fromY: number,
+  toX: number,
+  toY: number,
+  fallback: Direction
+): Direction {
+  const dx = toX - fromX;
+  const dy = toY - fromY;
+  if (dx === 0 && dy === 0) return fallback;
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    return dx > 0 ? 'right' : 'left';
+  }
+  return dy > 0 ? 'down' : 'up';
+}
+
+export function isBossSealed(ent: WorldEntity, defeatedBosses: string[]): boolean {
+  return Boolean(
+    ent.requiredBossDefeated && !defeatedBosses.includes(ent.requiredBossDefeated)
+  );
+}
+
+/**
+ * Finds the closest undefeated hostile monster (boss or elite) within its expanded
+ * contact/aggro range with clear line-of-sight.
+ * Sealed bosses do not ambush from range until their Guardian Elite is defeated.
+ * - Bosses: 3-tile circular radius (distSq <= 10)
+ * - Elites: ~2.5-tile circular radius (distSq <= 8)
+ */
+export function findHostileMonsterInRange(
+  zone: ZoneDefinition,
+  px: number,
+  py: number,
+  defeatedBosses: string[],
+  cooldownUntilByEntityId?: Record<string, number>,
+  now: number = Date.now()
+): WorldEntity | null {
+  let closest: WorldEntity | null = null;
+  let closestDistSq = Number.POSITIVE_INFINITY;
+
+  for (const ent of zone.entities) {
+    if (ent.kind !== 'boss' && ent.kind !== 'elite') continue;
+    if (defeatedBosses.includes(ent.id)) continue;
+    if (isBossSealed(ent, defeatedBosses)) continue;
+    if (cooldownUntilByEntityId && (cooldownUntilByEntityId[ent.id] ?? 0) > now) continue;
+
+    const dx = ent.x - px;
+    const dy = ent.y - py;
+    const distSq = dx * dx + dy * dy;
+    const maxDistSq = ent.kind === 'boss' ? 10 : 8;
+
+    if (distSq <= maxDistSq && distSq < closestDistSq) {
+      if (hasLineOfSight(zone, px, py, ent.x, ent.y)) {
+        closest = ent;
+        closestDistSq = distSq;
+      }
+    }
+  }
+
+  return closest;
+}
+

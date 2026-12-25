@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -13,30 +13,64 @@ import { HeroPixelSprite } from './PixelCanvas';
 import { COLORS } from '../theme';
 import { nativeFeedback } from '../nativeFeedback';
 
+export interface NativeSaveSlotSummary {
+  slotIndex: number;
+  name: string;
+  level: number;
+  vocation: VocationId;
+  zoneName: string;
+  gold: number;
+  savedAt?: number;
+}
+
 interface TitleScreenNativeProps {
-  hasSavedGame: boolean;
-  savedSummary?: {
-    name: string;
-    level: number;
-    vocation: VocationId;
-    zoneName: string;
-  };
-  onStartNewGame: (name: string, vocation: VocationId) => void;
-  onContinueGame: () => void;
+  saveSlots: (NativeSaveSlotSummary | null)[];
+  onStartNewGame: (slotIndex: number, name: string, vocation: VocationId) => void;
+  onContinueSlot: (slotIndex: number) => void;
+  onDeleteSlot: (slotIndex: number) => void;
+  debugErrorCount?: number;
+  onOpenDebug?: () => void;
 }
 
 const VOCATION_LIST: VocationId[] = ['knight', 'paladin', 'sorcerer'];
 
+function formatSavedDate(ts?: number): string {
+  if (!ts) return '';
+  try {
+    const d = new Date(ts);
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const min = String(d.getMinutes()).padStart(2, '0');
+    return `${dd}/${mm} ${hh}:${min}`;
+  } catch {
+    return '';
+  }
+}
+
 export const TitleScreenNative: React.FC<TitleScreenNativeProps> = ({
-  hasSavedGame,
-  savedSummary,
+  saveSlots,
   onStartNewGame,
-  onContinueGame,
+  onContinueSlot,
+  onDeleteSlot,
+  debugErrorCount = 0,
+  onOpenDebug,
 }) => {
+  const firstEmpty = saveSlots.findIndex((s) => s === null);
+  const [targetSlot, setTargetSlot] = useState<number>(firstEmpty >= 0 ? firstEmpty : 0);
+  const [confirmDeleteSlot, setConfirmDeleteSlot] = useState<number | null>(null);
   const [name, setName] = useState('Aventureiro');
   const [vocation, setVocation] = useState<VocationId>('knight');
 
+  useEffect(() => {
+    if (saveSlots[targetSlot] !== null) {
+      const nextEmpty = saveSlots.findIndex((s) => s === null);
+      if (nextEmpty >= 0) setTargetSlot(nextEmpty);
+    }
+  }, [saveSlots, targetSlot]);
+
   const selectedVoc = VOCATIONS[vocation];
+  const targetOccupied = saveSlots[targetSlot];
 
   return (
     <ScrollView
@@ -49,45 +83,186 @@ export const TitleScreenNative: React.FC<TitleScreenNativeProps> = ({
         <Text style={styles.kicker}>EDIÇÃO NATIVA ANDROID · 100% OFFLINE</Text>
         <Text style={styles.title}>Crônicas de Thaisgard</Text>
         <Text style={styles.subtitle}>
-          RPG 2D em pixel art · 8 regiões · 4 enigmas · dados D&D d20 · loot procedural
+          RPG 2D em pixel art · 8 regiões · 4 enigmas · dados D&D d20 · 3 slots de save
         </Text>
+        {onOpenDebug && (
+          <Pressable
+            onPress={onOpenDebug}
+            style={[
+              styles.debugPill,
+              debugErrorCount > 0 && styles.debugPillError,
+            ]}
+          >
+            <Text
+              style={[
+                styles.debugPillText,
+                debugErrorCount > 0 && { color: COLORS.roseLight },
+              ]}
+            >
+              {debugErrorCount > 0
+                ? `🐞 Debug · ${debugErrorCount} erro(s) salvo(s)`
+                : '🐞 Log / Debug Offline'}
+            </Text>
+          </Pressable>
+        )}
       </View>
 
-      {/* Continue Existing Save */}
-      {hasSavedGame && savedSummary && (
-        <Pressable
-          onPress={() => {
-            nativeFeedback.click();
-            onContinueGame();
-          }}
-          style={({ pressed }) => [styles.continueBtn, pressed && styles.pressed]}
-        >
-          <View style={styles.continueLeft}>
-            <HeroPixelSprite vocation={savedSummary.vocation} size={44} />
-            <View style={{ flex: 1 }}>
-              <Text style={styles.continueTitle}>Continuar Jornada</Text>
-              <Text style={styles.continueSub} numberOfLines={1}>
-                {savedSummary.name} · Nv.{savedSummary.level} {VOCATIONS[savedSummary.vocation].name}
-              </Text>
-              <Text style={styles.continueZone} numberOfLines={1}>
-                {savedSummary.zoneName}
-              </Text>
-            </View>
-          </View>
-          <Text style={styles.continueArrow}>▶</Text>
-        </Pressable>
-      )}
+      {/* Multi-Player 3-Slot Save Selector */}
+      <View style={styles.card}>
+        <View style={styles.slotsHeader}>
+          <Text style={styles.sectionTitle}>Slots de Save (até 3 jogadores)</Text>
+          <Text style={styles.slotsCount}>
+            {saveSlots.filter(Boolean).length}/3
+          </Text>
+        </View>
+
+        <View style={styles.slotsList}>
+          {saveSlots.map((slot, idx) => {
+            const isTarget = targetSlot === idx;
+            const isConfirming = confirmDeleteSlot === idx;
+
+            if (!slot) {
+              return (
+                <Pressable
+                  key={idx}
+                  onPress={() => {
+                    nativeFeedback.click();
+                    setTargetSlot(idx);
+                    setConfirmDeleteSlot(null);
+                  }}
+                  style={({ pressed }) => [
+                    styles.emptySlotCard,
+                    isTarget && styles.emptySlotActive,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <View style={styles.slotTopRow}>
+                    <Text style={[styles.slotTag, isTarget && { color: COLORS.amberLight }]}>
+                      SLOT {idx + 1} · VAZIO
+                    </Text>
+                    <Text style={styles.slotEmptyHint}>
+                      {isTarget ? 'Selecionado ↓' : 'Toque para usar'}
+                    </Text>
+                  </View>
+                </Pressable>
+              );
+            }
+
+            return (
+              <View
+                key={idx}
+                style={[styles.slotCard, isTarget && styles.slotCardTargeted]}
+              >
+                <Pressable
+                  onPress={() => {
+                    nativeFeedback.click();
+                    setConfirmDeleteSlot(null);
+                    onContinueSlot(idx);
+                  }}
+                  style={({ pressed }) => [styles.slotMainPress, pressed && styles.pressed]}
+                >
+                  <HeroPixelSprite vocation={slot.vocation} size={42} />
+                  <View style={{ flex: 1 }}>
+                    <View style={styles.slotTopRow}>
+                      <Text style={styles.slotTag}>SLOT {idx + 1}</Text>
+                      {Boolean(slot.savedAt) && (
+                        <Text style={styles.slotDate}>{formatSavedDate(slot.savedAt)}</Text>
+                      )}
+                    </View>
+                    <Text style={styles.continueSub} numberOfLines={1}>
+                      {slot.name} · Nv.{slot.level} {VOCATIONS[slot.vocation].name}
+                    </Text>
+                    <Text style={styles.continueZone} numberOfLines={1}>
+                      {slot.zoneName} · {slot.gold}gp
+                    </Text>
+                  </View>
+                  <View style={styles.playPill}>
+                    <Text style={styles.playPillText}>▶</Text>
+                  </View>
+                </Pressable>
+
+                <View style={styles.slotFooter}>
+                  <Pressable
+                    onPress={() => {
+                      nativeFeedback.click();
+                      setTargetSlot(idx);
+                      setConfirmDeleteSlot(null);
+                    }}
+                    style={styles.slotMiniBtn}
+                  >
+                    <Text style={styles.slotMiniText}>
+                      {isTarget ? 'Slot selecionado' : 'Sobrescrever'}
+                    </Text>
+                  </Pressable>
+
+                  {isConfirming ? (
+                    <Pressable
+                      onPress={() => {
+                        nativeFeedback.miss();
+                        setConfirmDeleteSlot(null);
+                        onDeleteSlot(idx);
+                      }}
+                      style={[styles.slotMiniBtn, styles.slotDeleteConfirm]}
+                    >
+                      <Text style={styles.slotDeleteConfirmText}>Confirmar apagar?</Text>
+                    </Pressable>
+                  ) : (
+                    <Pressable
+                      onPress={() => {
+                        nativeFeedback.click();
+                        setConfirmDeleteSlot(idx);
+                      }}
+                      style={styles.slotMiniBtn}
+                    >
+                      <Text style={styles.slotDeleteText}>Apagar</Text>
+                    </Pressable>
+                  )}
+                </View>
+              </View>
+            );
+          })}
+        </View>
+      </View>
 
       {/* New Adventure Card */}
       <View style={styles.card}>
         <Text style={styles.sectionTitle}>Nova Aventura</Text>
 
-        <Text style={styles.fieldLabel}>Nome do Herói</Text>
+        <Text style={styles.fieldLabel}>Salvar no Slot</Text>
+        <View style={styles.slotPickerRow}>
+          {[0, 1, 2].map((idx) => {
+            const occupied = saveSlots[idx] !== null;
+            const active = targetSlot === idx;
+            return (
+              <Pressable
+                key={idx}
+                onPress={() => {
+                  nativeFeedback.click();
+                  setTargetSlot(idx);
+                }}
+                style={[styles.slotPickBtn, active && styles.slotPickBtnActive]}
+              >
+                <Text style={[styles.slotPickText, active && { color: COLORS.amberLight }]}>
+                  Slot {idx + 1}
+                  {occupied ? ' •' : ''}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        {targetOccupied && (
+          <Text style={styles.overwriteWarning}>
+            Atenção: vai substituir o save de {targetOccupied.name} (Nv.{targetOccupied.level}) no Slot {targetSlot + 1}.
+          </Text>
+        )}
+
+        <Text style={[styles.fieldLabel, { marginTop: 12 }]}>Nome do Herói</Text>
         <TextInput
           value={name}
           onChangeText={setName}
           maxLength={18}
-          placeholder="Digite o nome..."
+          placeholder="Digite o nome do jogador..."
           placeholderTextColor={COLORS.textDim}
           style={styles.input}
         />
@@ -104,10 +279,7 @@ export const TitleScreenNative: React.FC<TitleScreenNativeProps> = ({
                   nativeFeedback.click();
                   setVocation(vid);
                 }}
-                style={[
-                  styles.vocCard,
-                  active && styles.vocCardActive,
-                ]}
+                style={[styles.vocCard, active && styles.vocCardActive]}
               >
                 <HeroPixelSprite vocation={vid} size={46} />
                 <Text style={[styles.vocName, active && { color: COLORS.amberLight }]}>
@@ -136,11 +308,11 @@ export const TitleScreenNative: React.FC<TitleScreenNativeProps> = ({
         <Pressable
           onPress={() => {
             nativeFeedback.levelUp();
-            onStartNewGame(name.trim() || 'Aventureiro', vocation);
+            onStartNewGame(targetSlot, name.trim() || 'Aventureiro', vocation);
           }}
           style={({ pressed }) => [styles.startBtn, pressed && styles.pressed]}
         >
-          <Text style={styles.startBtnText}>Iniciar Nova Crônica</Text>
+          <Text style={styles.startBtnText}>Iniciar no Slot {targetSlot + 1}</Text>
         </Pressable>
       </View>
     </ScrollView>
@@ -162,9 +334,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(245,158,11,0.35)',
     borderRadius: 16,
-    padding: 18,
+    padding: 16,
     alignItems: 'center',
-    gap: 6,
+    gap: 5,
   },
   kicker: {
     color: COLORS.amberLight,
@@ -174,64 +346,185 @@ const styles = StyleSheet.create({
   },
   title: {
     color: COLORS.text,
-    fontSize: 24,
+    fontSize: 22,
     fontWeight: '900',
     textAlign: 'center',
   },
   subtitle: {
     color: COLORS.textMuted,
-    fontSize: 12,
+    fontSize: 11.5,
     textAlign: 'center',
-    lineHeight: 17,
+    lineHeight: 16,
   },
-  continueBtn: {
+  slotsHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: 'rgba(16,185,129,0.16)',
+    marginBottom: 8,
+  },
+  slotsCount: {
+    color: COLORS.amberLight,
+    fontSize: 11,
+    fontWeight: '800',
+    fontFamily: 'monospace',
+  },
+  slotsList: {
+    gap: 8,
+  },
+  emptySlotCard: {
+    backgroundColor: COLORS.bg,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: COLORS.border,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+  },
+  emptySlotActive: {
+    borderColor: COLORS.amber,
+    backgroundColor: 'rgba(245,158,11,0.08)',
+  },
+  slotEmptyHint: {
+    color: COLORS.textDim,
+    fontSize: 10.5,
+    fontWeight: '600',
+  },
+  slotCard: {
+    backgroundColor: COLORS.surfaceAlt,
     borderWidth: 1.5,
     borderColor: COLORS.emerald,
-    borderRadius: 14,
-    padding: 12,
+    borderRadius: 12,
+    padding: 10,
+    gap: 8,
   },
-  continueLeft: {
+  slotCardTargeted: {
+    borderColor: COLORS.amber,
+  },
+  slotMainPress: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    flex: 1,
+    gap: 10,
   },
-  continueTitle: {
+  slotTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+  },
+  slotTag: {
     color: COLORS.emeraldLight,
-    fontSize: 14,
+    fontSize: 10,
     fontWeight: '800',
+    fontFamily: 'monospace',
+  },
+  slotDate: {
+    color: COLORS.textDim,
+    fontSize: 9.5,
+    fontFamily: 'monospace',
   },
   continueSub: {
     color: COLORS.text,
-    fontSize: 12,
-    fontWeight: '600',
+    fontSize: 12.5,
+    fontWeight: '700',
   },
   continueZone: {
     color: COLORS.textMuted,
     fontSize: 11,
   },
-  continueArrow: {
-    color: COLORS.emeraldLight,
-    fontSize: 18,
+  playPill: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: COLORS.emerald,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  playPillText: {
+    color: '#052e16',
+    fontSize: 14,
     fontWeight: '900',
-    marginLeft: 8,
+  },
+  slotFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderTopWidth: 1,
+    borderColor: COLORS.borderSubtle,
+    paddingTop: 6,
+    gap: 8,
+  },
+  slotMiniBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+  },
+  slotMiniText: {
+    color: COLORS.textMuted,
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  slotDeleteText: {
+    color: COLORS.roseLight,
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  slotDeleteConfirm: {
+    backgroundColor: 'rgba(244,63,94,0.22)',
+    borderWidth: 1,
+    borderColor: COLORS.rose,
+  },
+  slotDeleteConfirmText: {
+    color: '#fecdd3',
+    fontSize: 10.5,
+    fontWeight: '800',
+  },
+  slotPickerRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  slotPickBtn: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 9,
+    backgroundColor: COLORS.surfaceAlt,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    alignItems: 'center',
+  },
+  slotPickBtnActive: {
+    borderColor: COLORS.amber,
+    backgroundColor: COLORS.amberBg,
+  },
+  slotPickText: {
+    color: COLORS.textMuted,
+    fontSize: 11.5,
+    fontWeight: '800',
+    fontFamily: 'monospace',
+  },
+  overwriteWarning: {
+    marginTop: 8,
+    color: COLORS.amberLight,
+    fontSize: 11,
+    lineHeight: 15,
+    backgroundColor: 'rgba(245,158,11,0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(245,158,11,0.35)',
+    borderRadius: 8,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
   },
   card: {
     backgroundColor: COLORS.surface,
     borderWidth: 1,
     borderColor: COLORS.border,
     borderRadius: 16,
-    padding: 16,
+    padding: 15,
   },
   sectionTitle: {
     color: COLORS.text,
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '800',
-    marginBottom: 10,
+    marginBottom: 6,
   },
   fieldLabel: {
     color: COLORS.textMuted,
@@ -320,5 +613,23 @@ const styles = StyleSheet.create({
   },
   pressed: {
     opacity: 0.8,
+  },
+  debugPill: {
+    marginTop: 6,
+    backgroundColor: COLORS.surfaceAlt,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+  },
+  debugPillError: {
+    borderColor: COLORS.rose,
+    backgroundColor: COLORS.roseBg,
+  },
+  debugPillText: {
+    color: COLORS.textMuted,
+    fontSize: 11,
+    fontWeight: '800',
   },
 });

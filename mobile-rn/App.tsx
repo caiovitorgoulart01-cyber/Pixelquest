@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AppState,
   Pressable,
+  ScrollView,
+  Share,
   StyleSheet,
   Text,
   View,
@@ -51,8 +54,27 @@ import {
   ENCOUNTER_TILES,
   ENEMIES,
   ZONES,
+  findHostileMonsterInRange,
+  getDirectionToward,
+  isBossSealed,
   pickWeightedEncounter,
 } from '../src/engine/world';
+import {
+  ELEMENT_META,
+  addMaterials,
+  applyItemUpgrade,
+  applyRuneInfusion,
+  evaluateWeaponBuildEffect,
+  getContractProgress,
+  getUpgradePlan,
+  hasMaterials,
+  rollEnemyMaterialDrops,
+  spendMaterials,
+  type AlchemyRecipe,
+  type ForgeRecipe,
+  type HuntContract,
+  type RuneInfusion,
+} from '../src/engine/crafting';
 import {
   buildBossVictoryDialogue,
   buildIntroDialogue,
@@ -66,6 +88,7 @@ import {
 import { nativeFeedback } from './src/nativeFeedback';
 import { COLORS, OMEN_COLORS } from './src/theme';
 import { TitleScreenNative } from './src/components/TitleScreenNative';
+import { prunePixelCaches } from './src/components/PixelCanvas';
 import { STEP_DURATION_MS, WorldMapView } from './src/components/WorldMapView';
 import {
   GamepadDeck,
@@ -89,13 +112,56 @@ import {
   DndEventModalNative,
   TownModalNative,
 } from './src/components/GameModalsNative';
+import { ForgeModalNative } from './src/components/ForgeModalNative';
 import { AdventurerSheetNative } from './src/components/AdventurerSheetNative';
+import { DebugOverlayModal } from './src/components/DebugOverlayModal';
+import {
+  buildDebugReport,
+  getDebugSnapshot,
+  loadPersistedDebugLogs,
+  logCrumb,
+  logError,
+  subscribeDebugLogs,
+} from './src/debugLogger';
 
 const SAVE_KEY = 'thaisgard_native_save_v2';
+const DEBUG_KEY = 'thaisgard_debug_logs_v1';
+const SAVE_SLOT_COUNT = 3;
 
 interface SavedBundle {
   player: PlayerState;
   omen: ZoneOmen;
+  savedAt?: number;
+}
+
+interface MultiSlotSaveStore {
+  version: 2;
+  activeSlot: number;
+  slots: (SavedBundle | null)[];
+}
+
+function normalizeNativeBundle(raw: unknown): SavedBundle | null {
+  try {
+    const parsed = raw as SavedBundle;
+    if (!parsed?.player?.name || !parsed?.player?.zone || !ZONES[parsed.player.zone]) {
+      return null;
+    }
+    const baseStory = createInitialStory();
+    parsed.player.story = {
+      ...baseStory,
+      ...(parsed.player.story ?? {}),
+      flags: Array.isArray(parsed.player.story?.flags) ? parsed.player.story.flags : [],
+      traits: parsed.player.story?.traits ?? baseStory.traits,
+      clues: Array.isArray(parsed.player.story?.clues) ? parsed.player.story.clues : [],
+      puzzlesSolved: Array.isArray(parsed.player.story?.puzzlesSolved)
+        ? parsed.player.story.puzzlesSolved
+        : [],
+      bestiary: parsed.player.story?.bestiary ?? {},
+    };
+    return parsed;
+  } catch {
+    return null;
+  }
 }
 
 function createNewPlayer(name: string, vocation: VocationId): PlayerState {
@@ -275,7 +341,8 @@ function ThaisgardNativeGame() {
   const dims = useWindowDimensions();
   const isLandscape = dims.width > dims.height && dims.height < 580;
 
-  const [savedBundle, setSavedBundle] = useState<SavedBundle | null>(null);
+  const [saveSlots, setSaveSlots] = useState<(SavedBundle | null)[]>([null, null, null]);
+  const [activeSlot, setActiveSlot] = useState<number>(0);
   const [screen, setScreen] = useState<GameScreen>('TITLE_MENU');
   const [player, setPlayer] = useState<PlayerState>(() =>
     createNewPlayer('Aventureiro', 'knight')
@@ -289,6 +356,9 @@ function ThaisgardNativeGame() {
   );
   const [combat, setCombat] = useState<CombatState | null>(null);
   const [townModal, setTownModal] = useState<'healer' | 'merchant' | null>(null);
+  const [houseStationModal, setHouseStationModal] = useState<
+    'forge' | 'bounty' | 'alchemy' | null
+  >(null);
   const [eventModal, setEventModal] = useState<ActiveEventModal | null>(null);
   const [activePuzzle, setActivePuzzle] = useState<ActivePuzzleModal | null>(null);
   const [activeDialogue, setActiveDialogue] = useState<ActiveDialogue | null>(null);
@@ -298,13 +368,17 @@ function ThaisgardNativeGame() {
   const [tapTarget, setTapTarget] = useState<{ x: number; y: number } | null>(null);
   const [combatMenuMode, setCombatMenuMode] = useState<CombatMenuMode>('root');
   const [combatCursor, setCombatCursor] = useState(0);
+  const [debugOpen, setDebugOpen] = useState(false);
+  const [debugErrorCount, setDebugErrorCount] = useState(0);
 
   const floatIdRef = useRef(1);
   const logIdRef = useRef(1);
   const stepsSinceEncounterRef = useRef(0);
+  const aggroCooldownRef = useRef<Record<string, number>>({});
   const enemyTurnTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const latestBundleRef = useRef<SavedBundle | null>(null);
+  const saveSlotsRef = useRef<(SavedBundle | null)[]>([null, null, null]);
+  const activeSlotRef = useRef<number>(0);
   const lastStepAtRef = useRef(0);
   const autoWalkQueueRef = useRef<MoveDirection[]>([]);
   const autoWalkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -322,35 +396,75 @@ function ThaisgardNativeGame() {
     setTapTarget(null);
   }, []);
 
-  // Load saved game from AsyncStorage on mount
+  // Load persisted debug logs + 3-slot save store & preserve debug logs during cleanup
   useEffect(() => {
+    loadPersistedDebugLogs().catch(() => {});
+    setDebugErrorCount(getDebugSnapshot().errorCount);
+    const unsubDebug = subscribeDebugLogs(() => {
+      setDebugErrorCount(getDebugSnapshot().errorCount);
+    });
+
+    AsyncStorage.getAllKeys()
+      .then((keys) => {
+        const obsolete = keys.filter(
+          (k) => k.startsWith('thaisgard_') && k !== SAVE_KEY && k !== DEBUG_KEY
+        );
+        if (obsolete.length > 0) {
+          AsyncStorage.multiRemove(obsolete).catch(() => {});
+        }
+      })
+      .catch((err) => logError('AsyncStorage.getAllKeys', err));
+
     AsyncStorage.getItem(SAVE_KEY)
       .then((raw) => {
-        if (!raw) return;
-        const parsed = JSON.parse(raw) as SavedBundle;
-        if (!parsed?.player?.name || !parsed?.player?.zone || !ZONES[parsed.player.zone]) {
+        if (!raw) {
+          logCrumb('save', 'Nenhum save salvo encontrado (início limpo).');
           return;
         }
-        const baseStory = createInitialStory();
-        parsed.player.story = {
-          ...baseStory,
-          ...(parsed.player.story ?? {}),
-          traits: parsed.player.story?.traits ?? baseStory.traits,
-          clues: parsed.player.story?.clues ?? [],
-          puzzlesSolved: parsed.player.story?.puzzlesSolved ?? [],
-          bestiary: parsed.player.story?.bestiary ?? {},
-        };
-        latestBundleRef.current = parsed;
-        setSavedBundle(parsed);
+        const parsed = JSON.parse(raw) as Partial<MultiSlotSaveStore> & Partial<SavedBundle>;
+        let loaded: (SavedBundle | null)[] = Array.from({ length: SAVE_SLOT_COUNT }, () => null);
+        if (Array.isArray(parsed?.slots)) {
+          loaded = Array.from({ length: SAVE_SLOT_COUNT }, (_, idx) =>
+            normalizeNativeBundle(parsed.slots?.[idx])
+          );
+        } else {
+          // Seamless migration of legacy single-slot save into Slot 1
+          const legacy = normalizeNativeBundle(parsed);
+          if (legacy) loaded[0] = legacy;
+        }
+        saveSlotsRef.current = loaded;
+        setSaveSlots(loaded);
+        logCrumb('save', `Slots carregados: ${loaded.filter(Boolean).length}/3`);
       })
-      .catch(() => {});
+      .catch((err) => logError('save.load', err));
+
+    return () => unsubDebug();
   }, []);
 
-  // Debounced auto-save to AsyncStorage so walking never blocks the JS thread or triggers duplicate re-renders
+  // Release cached SVG tilemaps & flush active slot cleanly when app goes to background
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'background' || nextState === 'inactive') {
+        const store: MultiSlotSaveStore = {
+          version: 2,
+          activeSlot: activeSlotRef.current,
+          slots: saveSlotsRef.current,
+        };
+        AsyncStorage.setItem(SAVE_KEY, JSON.stringify(store)).catch(() => {});
+        prunePixelCaches(saveSlotsRef.current[activeSlotRef.current]?.player.zone);
+      }
+    });
+    return () => sub.remove();
+  }, []);
+
+  // Debounced auto-save to AsyncStorage for the active slot only (never overwrites other players' slots)
   useEffect(() => {
     if (screen !== 'PLAYING' && screen !== 'COMBAT') return;
-    const bundle: SavedBundle = { player, omen };
-    latestBundleRef.current = bundle;
+    const bundle: SavedBundle = { player, omen, savedAt: Date.now() };
+    const nextSlots = [...saveSlotsRef.current];
+    nextSlots[activeSlot] = bundle;
+    saveSlotsRef.current = nextSlots;
+    activeSlotRef.current = activeSlot;
 
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
@@ -359,7 +473,12 @@ function ThaisgardNativeGame() {
 
     const delayMs = screen === 'COMBAT' ? 250 : 1200;
     saveTimerRef.current = setTimeout(() => {
-      AsyncStorage.setItem(SAVE_KEY, JSON.stringify(bundle)).catch(() => {});
+      const store: MultiSlotSaveStore = {
+        version: 2,
+        activeSlot,
+        slots: saveSlotsRef.current,
+      };
+      AsyncStorage.setItem(SAVE_KEY, JSON.stringify(store)).catch(() => {});
     }, delayMs);
 
     return () => {
@@ -368,7 +487,7 @@ function ThaisgardNativeGame() {
         saveTimerRef.current = null;
       }
     };
-  }, [player, omen, screen]);
+  }, [player, omen, screen, activeSlot]);
 
   // Cancel auto-walk immediately whenever combat, modals, or zone changes interrupt exploration
   useEffect(() => {
@@ -416,15 +535,19 @@ function ThaisgardNativeGame() {
           ScreenOrientation.OrientationLock.LANDSCAPE
         );
       }
-    } catch {
-      // Orientation lock optional
+    } catch (err) {
+      logError('orientation.lock', err);
     }
   };
 
   const startCombat = useCallback(
     (templateId: string, sourceEntityId?: string, isRareWild?: boolean) => {
       const tpl = ENEMIES[templateId];
-      if (!tpl) return;
+      if (!tpl) {
+        logError('startCombat', new Error(`Template de inimigo ausente: ${templateId}`));
+        return;
+      }
+      logCrumb('combat', `Iniciando combate: ${templateId} (${sourceEntityId ?? 'random'})`);
 
       stepsSinceEncounterRef.current = 0;
       const isRare = Boolean(
@@ -471,8 +594,15 @@ function ThaisgardNativeGame() {
   const enterZone = useCallback(
     (targetZone: ZoneId, tx: number, ty: number) => {
       const nextZone = ZONES[targetZone];
+      if (!nextZone) {
+        logError('enterZone', new Error(`Zona inexistente: ${String(targetZone)}`));
+        return;
+      }
+      logCrumb('zone', `Entrando em ${targetZone} (${tx},${ty})`);
       const newOmen = rollZoneOmen(nextZone.name, nextZone.dangerTier === 0);
       stepsSinceEncounterRef.current = 0;
+      aggroCooldownRef.current = {};
+      prunePixelCaches(targetZone);
       setOmen(newOmen);
       setPlayer((prev) => ({ ...prev, zone: targetZone, x: tx, y: ty }));
       nativeFeedback.dice();
@@ -529,6 +659,33 @@ function ThaisgardNativeGame() {
         setTownModal('merchant');
         return;
       }
+      if (ent.kind === 'forge_anvil') {
+        nativeFeedback.click();
+        setHouseStationModal('forge');
+        return;
+      }
+      if (ent.kind === 'bounty_board') {
+        nativeFeedback.click();
+        setHouseStationModal('bounty');
+        return;
+      }
+      if (ent.kind === 'alchemy_bench') {
+        nativeFeedback.click();
+        setHouseStationModal('alchemy');
+        return;
+      }
+      if (ent.kind === 'bed_rest') {
+        nativeFeedback.heal();
+        setPlayer((prev) => ({
+          ...prev,
+          hp: derived.maxHp,
+          mp: derived.maxMp,
+        }));
+        setStatusBanner(
+          'Você descansou na Taverna do Javali Dourado! HP e MP 100% restaurados.'
+        );
+        return;
+      }
       if (ent.kind === 'puzzle' && ent.puzzleId) {
         if (player.story.puzzlesSolved.includes(ent.puzzleId)) {
           setStatusBanner(`${ent.name} já foi resolvido!`);
@@ -556,6 +713,14 @@ function ThaisgardNativeGame() {
       }
       if (ent.kind === 'boss' || ent.kind === 'elite') {
         if (player.defeatedBosses.includes(ent.id)) return;
+        if (isBossSealed(ent, player.defeatedBosses)) {
+          nativeFeedback.miss();
+          setStatusBanner(
+            ent.sealMessage ??
+              `${ent.name} está protegido por um Selo Rúnico! Derrote o Guardião Elite desta região primeiro.`
+          );
+          return;
+        }
         if (ent.enemyTemplateId) startCombat(ent.enemyTemplateId, ent.id);
         return;
       }
@@ -571,7 +736,7 @@ function ThaisgardNativeGame() {
         setEventModal({ entity: ent, phase: 'prompt', statUsed, dc });
       }
     },
-    [player, zone.baseDC, omen.dcMod, startCombat]
+    [player, zone.baseDC, omen.dcMod, derived.maxHp, derived.maxMp, startCombat]
   );
 
   const facingEntity = useMemo(() => {
@@ -600,7 +765,15 @@ function ThaisgardNativeGame() {
   }, [player.x, player.y, player.facing, player.defeatedBosses, player.story.flags, zone.entities]);
 
   const handleInteractAction = useCallback(() => {
-    if (screen !== 'PLAYING' || townModal || eventModal || activeDialogue || activePuzzle) return;
+    if (
+      screen !== 'PLAYING' ||
+      townModal ||
+      houseStationModal ||
+      eventModal ||
+      activeDialogue ||
+      activePuzzle
+    )
+      return;
     if (facingEntity) {
       interactWithEntity(facingEntity);
       return;
@@ -628,6 +801,7 @@ function ThaisgardNativeGame() {
   }, [
     screen,
     townModal,
+    houseStationModal,
     eventModal,
     activeDialogue,
     activePuzzle,
@@ -643,6 +817,7 @@ function ThaisgardNativeGame() {
   const moveStateRef = useRef({
     screen,
     townModal,
+    houseStationModal,
     eventModal,
     activeDialogue,
     activePuzzle,
@@ -657,6 +832,7 @@ function ThaisgardNativeGame() {
   moveStateRef.current = {
     screen,
     townModal,
+    houseStationModal,
     eventModal,
     activeDialogue,
     activePuzzle,
@@ -671,7 +847,14 @@ function ThaisgardNativeGame() {
 
   const executeStep = useCallback((dir: MoveDirection): boolean => {
     const st = moveStateRef.current;
-    if (st.screen !== 'PLAYING' || st.townModal || st.eventModal || st.activeDialogue || st.activePuzzle) {
+    if (
+      st.screen !== 'PLAYING' ||
+      st.townModal ||
+      st.houseStationModal ||
+      st.eventModal ||
+      st.activeDialogue ||
+      st.activePuzzle
+    ) {
       return false;
     }
 
@@ -761,6 +944,15 @@ function ThaisgardNativeGame() {
       // Monsters stay hidden until collided with and trigger ambush combat on collision;
       // NPCs, chests, clues, puzzles & shrines NEVER auto-interact — only on Gamepad [A]
       if (entityAtTarget.kind === 'boss' || entityAtTarget.kind === 'elite') {
+        if (isBossSealed(entityAtTarget, curPlayer.defeatedBosses)) {
+          nativeFeedback.miss();
+          setPlayer((p) => ({ ...p, facing: facingDir }));
+          setStatusBanner(
+            entityAtTarget.sealMessage ??
+              `${entityAtTarget.name} está protegido por um Selo Rúnico! Derrote o Guardião Elite desta região primeiro.`
+          );
+          return false;
+        }
         const revealFlag = `revealed_${entityAtTarget.id}`;
         setPlayer((p) => ({
           ...p,
@@ -785,6 +977,46 @@ function ThaisgardNativeGame() {
       if (curPlayer.facing !== facingDir) {
         setPlayer((p) => ({ ...p, facing: facingDir }));
       }
+      return false;
+    }
+
+    // Check if stepping here entered a hidden/hostile monster's expanded contact range (with line-of-sight)
+    const hostileMonster = findHostileMonsterInRange(
+      curZone,
+      nx,
+      ny,
+      curPlayer.defeatedBosses,
+      aggroCooldownRef.current
+    );
+    if (hostileMonster) {
+      const revealFlag = `revealed_${hostileMonster.id}`;
+      const wasHidden = !curPlayer.story.flags.includes(revealFlag);
+      const faceMonster = getDirectionToward(
+        nx,
+        ny,
+        hostileMonster.x,
+        hostileMonster.y,
+        facingDir
+      );
+      nativeFeedback.step();
+      setWalkStep((s) => (s + 1) % 4);
+      if (idleWalkTimerRef.current) clearTimeout(idleWalkTimerRef.current);
+      idleWalkTimerRef.current = setTimeout(() => setWalkStep(0), STEP_DURATION_MS + 45);
+      setPlayer((prev) => ({
+        ...prev,
+        x: nx,
+        y: ny,
+        facing: faceMonster,
+        story: prev.story.flags.includes(revealFlag)
+          ? prev.story
+          : { ...prev.story, flags: [...prev.story.flags, revealFlag] },
+      }));
+      setStatusBanner(
+        wasHidden
+          ? `Emboscada hostil! ${hostileMonster.name} detectou você e saltou das sombras!`
+          : `${hostileMonster.name} percebeu sua aproximação e investiu contra você!`
+      );
+      st.interactWithEntity(hostileMonster);
       return false;
     }
 
@@ -843,7 +1075,14 @@ function ThaisgardNativeGame() {
   const handleTileTap = useCallback(
     (tx: number, ty: number) => {
       const st = moveStateRef.current;
-      if (st.screen !== 'PLAYING' || st.townModal || st.eventModal || st.activeDialogue || st.activePuzzle) {
+      if (
+        st.screen !== 'PLAYING' ||
+        st.townModal ||
+        st.houseStationModal ||
+        st.eventModal ||
+        st.activeDialogue ||
+        st.activePuzzle
+      ) {
         return;
       }
       cancelAutoWalk();
@@ -1034,6 +1273,7 @@ function ThaisgardNativeGame() {
         });
       }
 
+      const droppedMaterials = rollEnemyMaterialDrops(enemy);
       let leveledUp = false;
       let newLevel = player.level;
 
@@ -1074,6 +1314,7 @@ function ThaisgardNativeGame() {
             droppedItem && prev.inventory.length < 24
               ? [droppedItem, ...prev.inventory]
               : prev.inventory,
+          materials: addMaterials(prev.materials, droppedMaterials),
           blessing: nextBlessing,
           story: {
             ...prev.story,
@@ -1119,7 +1360,14 @@ function ThaisgardNativeGame() {
               animState: 'idle',
               lastActionText: finalText ?? `${enemy.name} foi derrotado!`,
               floatingTexts: currentFloats,
-              rewards: { xp: xpGain, gold: goldGain, loot: droppedItem, leveledUp, newLevel },
+              rewards: {
+                xp: xpGain,
+                gold: goldGain,
+                loot: droppedItem,
+                materials: droppedMaterials,
+                leveledUp,
+                newLevel,
+              },
             }
           : null
       );
@@ -1148,6 +1396,12 @@ function ThaisgardNativeGame() {
           enemy.status.bleedTurns -= 1;
           floats = pushFloatingText(floats, 'enemy', `-${bl} Sangue`, 'status');
         }
+        if (enemy.status.poisonTurns > 0) {
+          const ps = rollDie(6) + Math.max(2, Math.floor(player.level * 0.8));
+          dotDmg += ps;
+          enemy.status.poisonTurns -= 1;
+          floats = pushFloatingText(floats, 'enemy', `-${ps} Veneno`, 'status');
+        }
         if (dotDmg > 0) {
           enemy.hp = Math.max(0, enemy.hp - dotDmg);
           if (enemy.hp <= 0) {
@@ -1161,13 +1415,15 @@ function ThaisgardNativeGame() {
           }
         }
 
+        const isEnraged = Boolean(enemy.enrageName && enemy.hp <= enemy.maxHp * 0.5);
         const effectiveAC =
           derived.ac +
           (snapshotCombat.playerDefending ? 3 : 0) +
           (snapshotCombat.playerShieldTurns > 0 ? 4 : 0);
         const isSpecial = enemy.intent === 'special';
         const d20 = rollD20('normal');
-        const totalAttack = d20.result + enemy.atkBonus + (isSpecial ? 1 : 0);
+        const totalAttack =
+          d20.result + enemy.atkBonus + (isSpecial ? 1 : 0) + (isEnraged ? 2 : 0);
         const isHit =
           d20.critical === 'nat20' || (d20.critical !== 'nat1' && totalAttack >= effectiveAC);
 
@@ -1181,6 +1437,7 @@ function ThaisgardNativeGame() {
             baseRoll.total +
             enemy.damageBonus +
             (isSpecial && enemy.specialEffect === 'heavy' ? 4 : 0);
+          if (isEnraged) dmg = Math.round(dmg * 1.25);
           if (d20.critical === 'nat20') dmg = Math.round(dmg * 1.65);
           if (snapshotCombat.playerDefending) dmg = Math.max(1, Math.floor(dmg * 0.65));
           nextPlayerHp = Math.max(0, nextPlayerHp - dmg);
@@ -1196,11 +1453,12 @@ function ThaisgardNativeGame() {
             const healE = Math.max(3, Math.floor(dmg * 0.45));
             enemy.hp = Math.min(enemy.maxHp, enemy.hp + healE);
           }
-          actionSummary = `${enemy.name} usou ${isSpecial ? enemy.specialName : 'Ataque'} (d20 [${d20.result}] + ${enemy.atkBonus} = ${totalAttack} vs CA ${effectiveAC}) e causou ${dmg} de dano!`;
+          const ragePrefix = isEnraged ? `[${enemy.enrageName}] ` : '';
+          actionSummary = `${ragePrefix}${enemy.name} usou ${isSpecial ? enemy.specialName : 'Ataque'} (d20 [${d20.result}] + ${enemy.atkBonus + (isEnraged ? 2 : 0)} = ${totalAttack} vs CA ${effectiveAC}) e causou ${dmg} de dano!`;
         } else {
           nativeFeedback.miss();
           floats = pushFloatingText(floats, 'player', 'ESQUIVOU', 'miss');
-          actionSummary = `${enemy.name} errou (d20 [${d20.result}] + ${enemy.atkBonus} = ${totalAttack} vs CA ${effectiveAC})!`;
+          actionSummary = `${enemy.name} errou (d20 [${d20.result}] + ${enemy.atkBonus + (isEnraged ? 2 : 0)} = ${totalAttack} vs CA ${effectiveAC})!`;
         }
 
         if (nextPoisonTurns > 0 && nextPlayerHp > 0) {
@@ -1213,7 +1471,7 @@ function ThaisgardNativeGame() {
         for (const [k, v] of Object.entries(snapshotCombat.cooldowns)) {
           if (v > 1) nextCooldowns[k] = v - 1;
         }
-        enemy.intent = Math.random() < 0.38 ? 'special' : 'attack';
+        enemy.intent = Math.random() < (isEnraged ? 0.56 : 0.38) ? 'special' : 'attack';
 
         setPlayer((p) => ({ ...p, hp: nextPlayerHp, mp: currentPlayerMp }));
 
@@ -1250,21 +1508,23 @@ function ThaisgardNativeGame() {
 
   const handleBasicAttack = () => {
     if (!combat || combat.turn !== 'player') return;
+    const buildFx = evaluateWeaponBuildEffect(player.equipment.weapon, combat.enemy);
     const statMod = getModifier(derived.totalAttributes[derived.primaryStat]);
     const d20 = rollD20(combat.combo >= 3 ? 'advantage' : 'normal');
-    const total = d20.result + derived.atkBonus;
+    const total = d20.result + derived.atkBonus + buildFx.accuracyBonus;
     const isCrit = d20.result >= derived.critThreshold;
     const isHit = isCrit || (d20.critical !== 'nat1' && total >= combat.enemy.ac);
 
-    let enemy = { ...combat.enemy };
+    let enemy = { ...combat.enemy, status: { ...combat.enemy.status } };
     let floats = [...combat.floatingTexts];
     let nextHp = player.hp;
-    const nextMp = Math.min(derived.maxMp, player.mp + 3);
+    let nextMp = Math.min(derived.maxMp, player.mp + 3);
     let nextCombo = combat.combo;
     let msg = '';
 
     if (isHit) {
       let dmg = Math.max(2, rollDice(1, 8).total + derived.weaponAtk + statMod);
+      dmg = Math.max(2, Math.round(dmg * buildFx.damageMultiplier));
       if (isCrit) {
         dmg = Math.round(dmg * 1.85);
         nativeFeedback.crit();
@@ -1273,13 +1533,23 @@ function ThaisgardNativeGame() {
         nativeFeedback.slash();
         floats = pushFloatingText(floats, 'enemy', `-${dmg}`, 'damage');
       }
+      if (buildFx.callout) {
+        floats = pushFloatingText(floats, 'enemy', buildFx.callout, 'status');
+      }
+      if (buildFx.applyBurn) enemy.status.burnTurns = Math.max(enemy.status.burnTurns, 2);
+      if (buildFx.applyPoison) enemy.status.poisonTurns = Math.max(enemy.status.poisonTurns, 3);
+      if (buildFx.bonusMpRegen > 0) {
+        nextMp = Math.min(derived.maxMp, nextMp + buildFx.bonusMpRegen);
+      }
       enemy.hp = Math.max(0, enemy.hp - dmg);
       nextCombo = Math.min(3, combat.combo + 1);
-      if (derived.lifeStealPct > 0) {
-        const stolen = Math.max(1, Math.round((dmg * derived.lifeStealPct) / 100));
+      const totalStealPct = derived.lifeStealPct + Math.round(buildFx.bonusHealPct * 100);
+      if (totalStealPct > 0) {
+        const stolen = Math.max(1, Math.round((dmg * totalStealPct) / 100));
         nextHp = Math.min(derived.maxHp, nextHp + stolen);
       }
-      msg = `${isCrit ? 'CRÍTICO! ' : ''}Ataque acertou (${total} vs CA ${enemy.ac}) causando ${dmg} de dano!`;
+      const fxNote = buildFx.callout ? ` [${buildFx.callout}]` : '';
+      msg = `${isCrit ? 'CRÍTICO! ' : ''}Ataque acertou (${total} vs CA ${enemy.ac}) causando ${dmg} de dano!${fxNote}`;
     } else {
       nativeFeedback.miss();
       floats = pushFloatingText(floats, 'enemy', 'ERROU', 'miss');
@@ -1336,8 +1606,9 @@ function ThaisgardNativeGame() {
       floats = pushFloatingText(floats, 'player', '+4 CA', 'mana');
       msg = `"${skill.tibiaIncantation}!" +4 CA por 3 turnos.`;
     } else {
+      const buildFx = evaluateWeaponBuildEffect(player.equipment.weapon, enemy);
       const d20 = rollD20('normal');
-      const hitTotal = d20.result + derived.atkBonus + 1;
+      const hitTotal = d20.result + derived.atkBonus + 1 + buildFx.accuracyBonus;
       const isCrit = !skill.autoHit && d20.result >= derived.critThreshold;
       const isHit = skill.autoHit || isCrit || (d20.critical !== 'nat1' && hitTotal >= enemy.ac);
       if (isHit) {
@@ -1346,14 +1617,20 @@ function ThaisgardNativeGame() {
           (skill.comboRequired ? statMod * 2 : statMod) +
           Math.floor(derived.weaponAtk * 0.85) +
           (skill.bonusDamage ?? 0);
+        dmg = Math.round(dmg * buildFx.damageMultiplier);
         if (isCrit) dmg = Math.round(dmg * 1.75);
         dmg = Math.max(4, dmg);
         enemy.hp = Math.max(0, enemy.hp - dmg);
-        if (skill.statusEffect === 'burn') enemy.status.burnTurns = 2;
+        if (skill.statusEffect === 'burn' || buildFx.applyBurn) enemy.status.burnTurns = 2;
         if (skill.statusEffect === 'bleed') enemy.status.bleedTurns = 2;
+        if (buildFx.applyPoison) enemy.status.poisonTurns = Math.max(enemy.status.poisonTurns, 3);
         nativeFeedback.crit();
         floats = pushFloatingText(floats, 'enemy', `-${dmg}`, isCrit ? 'crit' : 'damage');
-        msg = `"${skill.tibiaIncantation}!" ${skill.name} causou ${dmg} de dano!`;
+        if (buildFx.callout) {
+          floats = pushFloatingText(floats, 'enemy', buildFx.callout, 'status');
+        }
+        const fxNote = buildFx.callout ? ` [${buildFx.callout}]` : '';
+        msg = `"${skill.tibiaIncantation}!" ${skill.name} causou ${dmg} de dano!${fxNote}`;
       } else {
         nativeFeedback.miss();
         floats = pushFloatingText(floats, 'enemy', 'ERROU', 'miss');
@@ -1465,9 +1742,16 @@ function ThaisgardNativeGame() {
     const total = d20.result + dexMod;
     if (total >= dc || d20.critical === 'nat20') {
       stepsSinceEncounterRef.current = 0;
+      if (combat.sourceEntityId) {
+        aggroCooldownRef.current[combat.sourceEntityId] = Date.now() + 4500;
+      }
       setCombat(null);
       setScreen('PLAYING');
-      setStatusBanner(`Você escapou de ${combat.enemy.name}!`);
+      setStatusBanner(
+        combat.sourceEntityId
+          ? `Você escapou de ${combat.enemy.name}! Afaste-se antes que ataque novamente.`
+          : `Você escapou de ${combat.enemy.name}!`
+      );
     } else {
       const updated: CombatState = {
         ...combat,
@@ -1720,28 +2004,61 @@ function ThaisgardNativeGame() {
     });
   };
 
-  const handleStartNewGame = (name: string, vocation: VocationId) => {
+  const handleStartNewGame = (slotIndex: number, name: string, vocation: VocationId) => {
     const fresh = createNewPlayer(name, vocation);
+    const startOmen = rollZoneOmen(ZONES.vila.name, true);
     stepsSinceEncounterRef.current = 0;
+    activeSlotRef.current = slotIndex;
+    setActiveSlot(slotIndex);
     setPlayer(fresh);
-    setOmen(rollZoneOmen(ZONES.vila.name, true));
+    setOmen(startOmen);
     setCombat(null);
     setTownModal(null);
     setEventModal(null);
     setActivePuzzle(null);
     setDiceLog([]);
+    const nextSlots = [...saveSlotsRef.current];
+    nextSlots[slotIndex] = { player: fresh, omen: startOmen, savedAt: Date.now() };
+    saveSlotsRef.current = nextSlots;
+    setSaveSlots(nextSlots);
+    AsyncStorage.setItem(
+      SAVE_KEY,
+      JSON.stringify({ version: 2, activeSlot: slotIndex, slots: nextSlots } satisfies MultiSlotSaveStore)
+    ).catch(() => {});
     setScreen('PLAYING');
     setActiveDialogue(buildIntroDialogue(fresh.name));
   };
 
-  const handleContinueGame = () => {
-    if (!savedBundle) return;
+  const handleContinueSlot = (slotIndex: number) => {
+    const chosen = saveSlotsRef.current[slotIndex] ?? saveSlots[slotIndex];
+    if (!chosen) return;
     stepsSinceEncounterRef.current = 0;
-    setPlayer(savedBundle.player);
-    setOmen(savedBundle.omen);
+    activeSlotRef.current = slotIndex;
+    setActiveSlot(slotIndex);
+    setPlayer(chosen.player);
+    setOmen(chosen.omen);
     setCombat(null);
+    setTownModal(null);
+    setEventModal(null);
+    setActivePuzzle(null);
+    setActiveDialogue(null);
     setScreen('PLAYING');
-    setStatusBanner(`De volta à ${ZONES[savedBundle.player.zone].name}!`);
+    setStatusBanner(`Slot ${slotIndex + 1} · De volta à ${ZONES[chosen.player.zone].name}!`);
+  };
+
+  const handleDeleteSlot = (slotIndex: number) => {
+    const nextSlots = [...saveSlotsRef.current];
+    nextSlots[slotIndex] = null;
+    saveSlotsRef.current = nextSlots;
+    setSaveSlots(nextSlots);
+    AsyncStorage.setItem(
+      SAVE_KEY,
+      JSON.stringify({
+        version: 2,
+        activeSlot: activeSlotRef.current,
+        slots: nextSlots,
+      } satisfies MultiSlotSaveStore)
+    ).catch(() => {});
   };
 
   const handleRespawnTown = () => {
@@ -1762,49 +2079,6 @@ function ThaisgardNativeGame() {
     setScreen('PLAYING');
     setStatusBanner('Você acordou no Templo de Thaisgard com Vida e Mana restauradas.');
   };
-
-  if (screen === 'TITLE_MENU') {
-    return (
-      <SafeAreaView style={styles.safe}>
-        <StatusBar style="light" />
-        <TitleScreenNative
-          hasSavedGame={Boolean(savedBundle)}
-          savedSummary={
-            savedBundle
-              ? {
-                  name: savedBundle.player.name,
-                  level: savedBundle.player.level,
-                  vocation: savedBundle.player.vocation,
-                  zoneName: ZONES[savedBundle.player.zone].name,
-                }
-              : undefined
-          }
-          onStartNewGame={handleStartNewGame}
-          onContinueGame={handleContinueGame}
-        />
-      </SafeAreaView>
-    );
-  }
-
-  const quest = getCurrentQuestObjective(player.story);
-  const crownCount = countFragments(player.story);
-  const interactShortLabel = facingEntity
-    ? facingEntity.kind === 'npc_healer'
-      ? 'TEMPLO'
-      : facingEntity.kind === 'npc_merchant'
-      ? 'FORJA'
-      : facingEntity.kind === 'npc_story'
-      ? 'FALAR'
-      : facingEntity.kind === 'clue'
-      ? 'PISTA'
-      : facingEntity.kind === 'puzzle'
-      ? 'ENIGMA'
-      : facingEntity.kind === 'chest'
-      ? 'BAÚ'
-      : facingEntity.kind === 'boss' || facingEntity.kind === 'elite'
-      ? 'LUTAR'
-      : 'LER'
-    : 'AÇÃO';
 
   const openTab = useCallback((tab: SheetTab) => {
     setSheetTab(tab);
@@ -1843,6 +2117,79 @@ function ThaisgardNativeGame() {
     },
     [isCombatScreen, isPlayerCombatTurn, combatMenuMode, activeVoc.skills.length]
   );
+
+  const debugContext = {
+    screen,
+    zone: player.zone,
+    x: player.x,
+    y: player.y,
+    lv: player.level,
+    hp: `${player.hp}/${derived.maxHp}`,
+    slot: activeSlot + 1,
+    modal: houseStationModal ?? townModal ?? (activeDialogue ? 'dialogue' : activePuzzle ? 'puzzle' : null),
+    inCombat: Boolean(combat),
+  };
+
+  if (screen === 'TITLE_MENU') {
+    return (
+      <SafeAreaView style={styles.safe}>
+        <StatusBar style="light" />
+        <TitleScreenNative
+          saveSlots={saveSlots.map((slot, idx) =>
+            slot
+              ? {
+                  slotIndex: idx,
+                  name: slot.player.name,
+                  level: slot.player.level,
+                  vocation: slot.player.vocation,
+                  zoneName: ZONES[slot.player.zone].name,
+                  gold: slot.player.gold,
+                  savedAt: slot.savedAt,
+                }
+              : null
+          )}
+          onStartNewGame={handleStartNewGame}
+          onContinueSlot={handleContinueSlot}
+          onDeleteSlot={handleDeleteSlot}
+          debugErrorCount={debugErrorCount}
+          onOpenDebug={() => setDebugOpen(true)}
+        />
+        <DebugOverlayModal
+          visible={debugOpen}
+          onClose={() => setDebugOpen(false)}
+          context={debugContext}
+        />
+      </SafeAreaView>
+    );
+  }
+
+  const quest = getCurrentQuestObjective(player.story);
+  const crownCount = countFragments(player.story);
+  const interactShortLabel = facingEntity
+    ? facingEntity.kind === 'npc_healer'
+      ? 'TEMPLO'
+      : facingEntity.kind === 'npc_merchant'
+      ? 'LOJA'
+      : facingEntity.kind === 'forge_anvil'
+      ? 'BIGORNA'
+      : facingEntity.kind === 'bounty_board'
+      ? 'CAÇA'
+      : facingEntity.kind === 'alchemy_bench'
+      ? 'ALQUIMIA'
+      : facingEntity.kind === 'bed_rest'
+      ? 'DORMIR'
+      : facingEntity.kind === 'npc_story'
+      ? 'FALAR'
+      : facingEntity.kind === 'clue'
+      ? 'PISTA'
+      : facingEntity.kind === 'puzzle'
+      ? 'ENIGMA'
+      : facingEntity.kind === 'chest'
+      ? 'BAÚ'
+      : facingEntity.kind === 'boss' || facingEntity.kind === 'elite'
+      ? 'LUTAR'
+      : 'LER'
+    : 'AÇÃO';
 
   const handleConfirmCombatCursor = () => {
     if (!combat || combat.turn !== 'player') return;
@@ -2072,15 +2419,40 @@ function ThaisgardNativeGame() {
             {player.level}
           </Text>
         </View>
+        <Pressable
+          onPress={() => setDebugOpen(true)}
+          style={[
+            styles.topBtn,
+            debugErrorCount > 0 && { borderColor: COLORS.rose, backgroundColor: COLORS.roseBg },
+          ]}
+        >
+          <Text
+            style={[
+              styles.topBtnText,
+              debugErrorCount > 0 && { color: COLORS.roseLight },
+            ]}
+          >
+            {debugErrorCount > 0 ? `🐞${debugErrorCount}` : '🐞'}
+          </Text>
+        </Pressable>
         <Pressable onPress={toggleOrientation} style={styles.topBtn}>
           <Text style={styles.topBtnText}>{isLandscape ? 'Em pé' : 'Deitado'}</Text>
         </Pressable>
         <Pressable
           onPress={() => {
-            if (latestBundleRef.current) {
-              setSavedBundle(latestBundleRef.current);
-              AsyncStorage.setItem(SAVE_KEY, JSON.stringify(latestBundleRef.current)).catch(() => {});
-            }
+            const nextSlots = [...saveSlotsRef.current];
+            nextSlots[activeSlotRef.current] = { player, omen, savedAt: Date.now() };
+            saveSlotsRef.current = nextSlots;
+            setSaveSlots(nextSlots);
+            AsyncStorage.setItem(
+              SAVE_KEY,
+              JSON.stringify({
+                version: 2,
+                activeSlot: activeSlotRef.current,
+                slots: nextSlots,
+              } satisfies MultiSlotSaveStore)
+            ).catch(() => {});
+            prunePixelCaches();
             setScreen('TITLE_MENU');
           }}
           style={styles.topBtn}
@@ -2291,6 +2663,157 @@ function ThaisgardNativeGame() {
         />
       )}
 
+      {houseStationModal && (
+        <ForgeModalNative
+          mode={houseStationModal}
+          player={player}
+          onClose={() => setHouseStationModal(null)}
+          onCraftRecipe={(recipe: ForgeRecipe) => {
+            if (
+              player.gold < recipe.goldCost ||
+              !hasMaterials(player.materials, recipe.materials)
+            )
+              return;
+            nativeFeedback.loot();
+            const craftedItem: LootItem = {
+              ...recipe.item,
+              id: `forged_${recipe.id}_${Date.now()}`,
+            };
+            setPlayer((prev) => {
+              const prevEquipped = prev.equipment[craftedItem.slot];
+              const nextInv = prevEquipped
+                ? [prevEquipped, ...prev.inventory].slice(0, 24)
+                : prev.inventory;
+              const updated: PlayerState = {
+                ...prev,
+                gold: prev.gold - recipe.goldCost,
+                materials: spendMaterials(prev.materials, recipe.materials),
+                equipment: { ...prev.equipment, [craftedItem.slot]: craftedItem },
+                inventory: nextInv,
+              };
+              const d = computeDerivedStats(updated);
+              return {
+                ...updated,
+                maxHp: d.maxHp,
+                maxMp: d.maxMp,
+                hp: Math.min(d.maxHp, updated.hp),
+                mp: Math.min(d.maxMp, updated.mp),
+              };
+            });
+            setStatusBanner(`Forjado e equipado: ${craftedItem.name}!`);
+          }}
+          onUpgradeSlot={(slot: EquipmentSlot) => {
+            const current = player.equipment[slot];
+            if (!current) return;
+            const plan = getUpgradePlan(current);
+            if (
+              !plan ||
+              player.gold < plan.goldCost ||
+              !hasMaterials(player.materials, plan.materials)
+            )
+              return;
+            nativeFeedback.levelUp();
+            const upgraded = applyItemUpgrade(current, plan);
+            setPlayer((prev) => {
+              const updated: PlayerState = {
+                ...prev,
+                gold: prev.gold - plan.goldCost,
+                materials: spendMaterials(prev.materials, plan.materials),
+                equipment: { ...prev.equipment, [slot]: upgraded },
+              };
+              const d = computeDerivedStats(updated);
+              return {
+                ...updated,
+                maxHp: d.maxHp,
+                maxMp: d.maxMp,
+                hp: Math.min(d.maxHp, updated.hp),
+                mp: Math.min(d.maxMp, updated.mp),
+              };
+            });
+            setStatusBanner(`Têmpera concluída! ${upgraded.name} está mais letal.`);
+          }}
+          onInfuseRune={(rune: RuneInfusion) => {
+            const current = player.equipment.weapon;
+            if (
+              !current ||
+              player.gold < rune.goldCost ||
+              !hasMaterials(player.materials, rune.materials)
+            )
+              return;
+            nativeFeedback.spell();
+            const infused = applyRuneInfusion(current, rune);
+            setPlayer((prev) => ({
+              ...prev,
+              gold: prev.gold - rune.goldCost,
+              materials: spendMaterials(prev.materials, rune.materials),
+              equipment: { ...prev.equipment, weapon: infused },
+            }));
+            setStatusBanner(
+              `${infused.name} encantada com ${ELEMENT_META[rune.element].label}!`
+            );
+          }}
+          onCraftAlchemy={(recipe: AlchemyRecipe) => {
+            if (
+              player.gold < recipe.goldCost ||
+              !hasMaterials(player.materials, recipe.materials)
+            )
+              return;
+            nativeFeedback.heal();
+            setPlayer((prev) => ({
+              ...prev,
+              gold: prev.gold - recipe.goldCost,
+              materials: spendMaterials(prev.materials, recipe.materials),
+              consumables: {
+                ...prev.consumables,
+                [recipe.consumableKey]:
+                  prev.consumables[recipe.consumableKey] + recipe.quantity,
+              },
+            }));
+            setStatusBanner(`Alquimia concluída: ${recipe.name} adicionadas à mochila!`);
+          }}
+          onClaimContract={(contract: HuntContract) => {
+            if ((player.bountiesClaimed ?? []).includes(contract.id)) return;
+            if (getContractProgress(player, contract) < contract.targetKills) return;
+            nativeFeedback.levelUp();
+            setPlayer((prev) => {
+              let nextXp = prev.xp + contract.rewardXp;
+              let nextLv = prev.level;
+              let nextXpReq = prev.xpToNext;
+              let nextStatPts = prev.statPoints;
+              let leveled = false;
+              while (nextXp >= nextXpReq) {
+                nextXp -= nextXpReq;
+                nextLv += 1;
+                nextXpReq = xpRequiredForLevel(nextLv);
+                nextStatPts += 2;
+                leveled = true;
+              }
+              const updated: PlayerState = {
+                ...prev,
+                level: nextLv,
+                xp: nextXp,
+                xpToNext: nextXpReq,
+                statPoints: nextStatPts,
+                gold: prev.gold + contract.rewardGold,
+                materials: addMaterials(prev.materials, contract.rewardMaterials),
+                bountiesClaimed: [...(prev.bountiesClaimed ?? []), contract.id],
+              };
+              const d = computeDerivedStats(updated);
+              return {
+                ...updated,
+                maxHp: d.maxHp,
+                maxMp: d.maxMp,
+                hp: leveled ? d.maxHp : Math.min(d.maxHp, updated.hp),
+                mp: leveled ? d.maxMp : Math.min(d.maxMp, updated.mp),
+              };
+            });
+            setStatusBanner(
+              `Contrato "${contract.title}" resgatado! +${contract.rewardGold} gp, +${contract.rewardXp} XP e materiais raros!`
+            );
+          }}
+        />
+      )}
+
       {eventModal && (
         <DndEventModalNative
           modal={eventModal}
@@ -2321,14 +2844,146 @@ function ThaisgardNativeGame() {
       {screen === 'GAME_OVER' && (
         <DefeatModalNative player={player} onRespawn={handleRespawnTown} />
       )}
+
+      <DebugOverlayModal
+        visible={debugOpen}
+        onClose={() => setDebugOpen(false)}
+        context={debugContext}
+      />
     </SafeAreaView>
   );
+}
+
+class NativeErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string; stack: string; componentStack: string; debugOpen: boolean }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = {
+      hasError: false,
+      message: '',
+      stack: '',
+      componentStack: '',
+      debugOpen: false,
+    };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return {
+      hasError: true,
+      message: error?.message || 'Erro inesperado',
+      stack: error?.stack || '',
+    };
+  }
+
+  componentDidCatch(error: Error, info: React.ErrorInfo) {
+    const compStack = info?.componentStack || '';
+    this.setState({ componentStack: compStack });
+    logError('ErrorBoundary', error, { fatal: true, componentStack: compStack });
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <SafeAreaView style={[styles.safe, { padding: 16, gap: 10, justifyContent: 'center' }]}>
+          <Text style={{ color: COLORS.roseLight, fontSize: 16, fontWeight: '900', textAlign: 'center' }}>
+            🐞 Erro Detectado no APK
+          </Text>
+          <Text style={{ color: COLORS.amberLight, fontSize: 12, fontWeight: '700', textAlign: 'center' }} selectable>
+            {this.state.message}
+          </Text>
+          <ScrollView
+            style={{
+              maxHeight: 280,
+              backgroundColor: COLORS.surface,
+              borderWidth: 1,
+              borderColor: COLORS.rose,
+              borderRadius: 10,
+              padding: 10,
+            }}
+          >
+            <Text style={{ color: '#fecdd3', fontSize: 10, fontFamily: 'monospace' }} selectable>
+              {this.state.stack || '(sem stack trace)'}
+              {this.state.componentStack ? `\n\n${this.state.componentStack}` : ''}
+            </Text>
+          </ScrollView>
+          <View style={{ flexDirection: 'row', gap: 8, justifyContent: 'center' }}>
+            <Pressable
+              onPress={() => {
+                Share.share({
+                  title: 'Crash Log - Crônicas de Thaisgard',
+                  message: buildDebugReport({ boundaryMessage: this.state.message }),
+                }).catch(() => {});
+              }}
+              style={{
+                backgroundColor: COLORS.amber,
+                paddingHorizontal: 14,
+                paddingVertical: 10,
+                borderRadius: 10,
+              }}
+            >
+              <Text style={{ color: '#0f172a', fontWeight: '900', fontSize: 12 }}>
+                📤 Copiar / Enviar Log
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={() => this.setState({ debugOpen: true })}
+              style={{
+                backgroundColor: COLORS.surfaceAlt,
+                borderWidth: 1,
+                borderColor: COLORS.border,
+                paddingHorizontal: 14,
+                paddingVertical: 10,
+                borderRadius: 10,
+              }}
+            >
+              <Text style={{ color: COLORS.text, fontWeight: '800', fontSize: 12 }}>
+                Abrir Debug
+              </Text>
+            </Pressable>
+          </View>
+          <Pressable
+            onPress={() =>
+              this.setState({
+                hasError: false,
+                message: '',
+                stack: '',
+                componentStack: '',
+                debugOpen: false,
+              })
+            }
+            style={{
+              alignSelf: 'center',
+              backgroundColor: COLORS.surfaceRaised,
+              paddingHorizontal: 18,
+              paddingVertical: 9,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: COLORS.border,
+            }}
+          >
+            <Text style={{ color: COLORS.text, fontWeight: '800', fontSize: 12 }}>
+              Tentar Novamente
+            </Text>
+          </Pressable>
+          <DebugOverlayModal
+            visible={this.state.debugOpen}
+            onClose={() => this.setState({ debugOpen: false })}
+          />
+        </SafeAreaView>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 export default function App() {
   return (
     <SafeAreaProvider>
-      <ThaisgardNativeGame />
+      <NativeErrorBoundary>
+        <ThaisgardNativeGame />
+      </NativeErrorBoundary>
     </SafeAreaProvider>
   );
 }

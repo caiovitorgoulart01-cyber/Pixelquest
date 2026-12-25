@@ -7,11 +7,13 @@ import {
 } from 'react-native';
 import type {
   CombatState,
+  MaterialId,
   PlayerState,
   SkillDefinition,
   ZoneOmen,
 } from '../../../src/types/game';
 import { VOCATIONS, computeDerivedStats } from '../../../src/engine/dnd';
+import { ELEMENT_META, MATERIALS } from '../../../src/engine/crafting';
 import { formatItemStats } from '../../../src/engine/loot';
 import { EntityPixelSprite, HeroPixelSprite } from './PixelCanvas';
 import { COLORS, RARITY_COLORS } from '../theme';
@@ -179,11 +181,21 @@ export const BattleSceneNative: React.FC<BattleSceneNativeProps> = ({
           </Text>
           <Text style={styles.intentText} numberOfLines={1}>
             {enemy.intent === 'special' ? `⚡ ${enemy.specialName}` : '⚔ Ataque'}
+            {enemy.enrageName && enemy.hp <= enemy.maxHp * 0.5 ? ' · 🔥 FÚRIA!' : ''}
           </Text>
-          {(enemy.status.burnTurns > 0 || enemy.status.bleedTurns > 0) && (
+          {(enemy.weakness || enemy.resistance) && (
+            <Text style={styles.statusMini} numberOfLines={1}>
+              {enemy.weakness ? `Fraco: ${ELEMENT_META[enemy.weakness].label} ` : ''}
+              {enemy.resistance ? `Res: ${ELEMENT_META[enemy.resistance].label}` : ''}
+            </Text>
+          )}
+          {(enemy.status.burnTurns > 0 ||
+            enemy.status.bleedTurns > 0 ||
+            enemy.status.poisonTurns > 0) && (
             <Text style={styles.statusMini} numberOfLines={1}>
               {enemy.status.burnTurns > 0 ? `Fogo(${enemy.status.burnTurns}) ` : ''}
-              {enemy.status.bleedTurns > 0 ? `Sangue(${enemy.status.bleedTurns})` : ''}
+              {enemy.status.bleedTurns > 0 ? `Sangue(${enemy.status.bleedTurns}) ` : ''}
+              {enemy.status.poisonTurns > 0 ? `Veneno(${enemy.status.poisonTurns})` : ''}
             </Text>
           )}
         </View>
@@ -226,6 +238,14 @@ export const BattleSceneNative: React.FC<BattleSceneNativeProps> = ({
                 {formatItemStats(combat.rewards.loot.stats).join(' · ')}
               </Text>
             </View>
+          )}
+          {combat.rewards.materials && Object.keys(combat.rewards.materials).length > 0 && (
+            <Text style={[styles.lootStats, { color: COLORS.amberLight }]} numberOfLines={2}>
+              Materiais:{' '}
+              {(Object.entries(combat.rewards.materials) as [MaterialId, number][])
+                .map(([mId, qty]) => `+${qty} ${MATERIALS[mId].shortName}`)
+                .join(' · ')}
+            </Text>
           )}
           <Text style={styles.gamepadPrompt}>Aperte [A] no controle para continuar</Text>
         </Pressable>

@@ -319,6 +319,14 @@ export const WorldMapView: React.FC<WorldMapViewProps> = React.memo(
                 ? '?'
                 : ent.kind === 'puzzle' && !used
                 ? '✦'
+                : ent.kind === 'forge_anvil'
+                ? '⚒'
+                : ent.kind === 'bounty_board'
+                ? '!'
+                : ent.kind === 'alchemy_bench'
+                ? '+'
+                : ent.kind === 'bed_rest'
+                ? 'Z'
                 : ent.kind === 'npc_story'
                 ? '•'
                 : null;
@@ -332,6 +340,14 @@ export const WorldMapView: React.FC<WorldMapViewProps> = React.memo(
                 ? '#38bdf8'
                 : ent.kind === 'puzzle'
                 ? '#a855f7'
+                : ent.kind === 'forge_anvil'
+                ? '#f97316'
+                : ent.kind === 'bounty_board'
+                ? '#eab308'
+                : ent.kind === 'alchemy_bench'
+                ? '#a855f7'
+                : ent.kind === 'bed_rest'
+                ? '#34d399'
                 : '#fbbf24';
 
             return (

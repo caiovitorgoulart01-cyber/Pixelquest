@@ -1376,6 +1376,111 @@ const SPRITE_ATLAS: Record<string, { rows: string[]; palette: Record<string, str
     ],
     palette: { K: INK, C: '#38bdf8', W: '#e0f2fe', G: '#64748b', Y: '#facc15', D: '#334155' },
   },
+  innkeeper: {
+    rows: [
+      '....KKKKKKKK....',
+      '...KBBBBBBBBK...',
+      '..KBKKKKKKKKBK..',
+      '..KKSSSSSSSSKK..',
+      '..KSEESSSSEESK..',
+      '..KKSSBBBBSSKK..',
+      '..KRRRRRRRRRRK..',
+      '.KRRWWWWWWWWRRK.',
+      '.KRRWYYYYYYWRRK.',
+      '.KRRWWWWWWWWRRK.',
+      '..KRRRRRRRRRRK..',
+      '...KBBBBBBBBK...',
+      '....KDDKKDDK....',
+      '....KKKKKKKK....',
+      '................',
+      '................',
+    ],
+    palette: { K: INK, B: '#92400e', S: '#f6cfa6', E: '#0f172a', R: '#b45309', W: '#fef3c7', Y: '#facc15', D: '#451a03' },
+  },
+  forge_anvil: {
+    rows: [
+      '................',
+      '.....KKOOOKK....',
+      '....KOOYYYOOK...',
+      '.....KKOOOKK....',
+      '.KKKKKKKKKKKKKK.',
+      'KGGGGGGGGGGGGGGK',
+      'KGGLLLLLLLLLLGGK',
+      '.KKGGGGGGGGGGKK.',
+      '...KGGGGGGGGK...',
+      '...KGGDDDDGGK...',
+      '..KGGDDDDDDGGK..',
+      '.KDDDDDDDDDDDDK.',
+      '.KKKKKKKKKKKKKK.',
+      '................',
+      '................',
+      '................',
+    ],
+    palette: { K: INK, O: '#f97316', Y: '#fde047', G: '#64748b', L: '#cbd5e1', D: '#334155' },
+  },
+  bounty_board: {
+    rows: [
+      '................',
+      '.KKKKKKKKKKKKKK.',
+      'KBBBBBBBBBBBBBBK',
+      'KBWWWWBYYYYBWWBK',
+      'KBWKKWBYKKYBWWBK',
+      'KBWWWWBYYYYBWWBK',
+      'KBBBBBBBBBBBBBBK',
+      'KBYYYYBWWWWBYYBK',
+      'KBYRRYBWKKWBYYBK',
+      'KBYYYYBWWWWBYYBK',
+      'KBBBBBBBBBBBBBBK',
+      '..KBBK....KBBK..',
+      '..KBBK....KBBK..',
+      '..KKKK....KKKK..',
+      '................',
+      '................',
+    ],
+    palette: { K: INK, B: '#78350f', W: '#f8fafc', Y: '#fef08a', R: '#ef4444' },
+  },
+  alchemy_bench: {
+    rows: [
+      '................',
+      '...KKK....KKK...',
+      '..KGGGK..KCCCK..',
+      '..KGLGK..KCWCK..',
+      '..KGGGK..KCCCK..',
+      '.KKKKKKKKKKKKKK.',
+      'KBBBBBBBBBBBBBBK',
+      'KBOOOOOOOOOOOOBK',
+      'KBBBBBBBBBBBBBBK',
+      '.KBBK......KBBK.',
+      '.KBBK.KKKK.KBBK.',
+      '.KBBK.KPPK.KBBK.',
+      '.KKKK.KKKK.KKKK.',
+      '................',
+      '................',
+      '................',
+    ],
+    palette: { K: INK, G: '#22c55e', L: '#bbf7d0', C: '#38bdf8', W: '#e0f2fe', B: '#78350f', O: '#b45309', P: '#a855f7' },
+  },
+  bed_rest: {
+    rows: [
+      '................',
+      '.KKKKKKKKKKKKKK.',
+      'KBBBBBBBBBBBBBBK',
+      'KBWWWWWWWWWWWWBK',
+      'KBWCCCCCCCCCCWBK',
+      'KBWWWWWWWWWWWWBK',
+      'KBRRRRRRRRRRRRBK',
+      'KBRROOOOOOOORRBK',
+      'KBRRRRRRRRRRRRBK',
+      'KBRRRRRRRRRRRRBK',
+      'KBBBBBBBBBBBBBBK',
+      'KBBK........KBBK',
+      'KKKK........KKKK',
+      '................',
+      '................',
+      '................',
+    ],
+    palette: { K: INK, B: '#78350f', W: '#f8fafc', C: '#e2e8f0', R: '#b91c1c', O: '#facc15' },
+  },
 };
 
 export function drawEntitySprite(
@@ -1436,7 +1541,17 @@ export function drawEntitySprite(
     return;
   }
 
-  const entry = SPRITE_ATLAS[spriteKey];
+  const SPRITE_ALIASES: Record<string, string> = {
+    captain: 'aldric',
+    cultist: 'malakor',
+    ranger: 'kael',
+    scholar: 'selene',
+    alchemist: 'orin',
+    statue: 'lore_stone',
+  };
+
+  const resolvedKey = SPRITE_ALIASES[spriteKey] ?? spriteKey;
+  const entry = SPRITE_ATLAS[resolvedKey];
   if (entry) {
     drawMatrix(ctx, ox, oy, size, entry.rows, entry.palette, bob);
     return;

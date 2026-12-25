@@ -197,6 +197,22 @@ export const WorldCanvas: React.FC<WorldCanvasProps> = ({
           markerChar = '?';
           markerBg = '#818cf8';
           markerFg = '#ffffff';
+        } else if (ent.kind === 'forge_anvil') {
+          markerChar = '⚒';
+          markerBg = '#f97316';
+          markerFg = '#0b1019';
+        } else if (ent.kind === 'bounty_board') {
+          markerChar = '!';
+          markerBg = '#f59e0b';
+          markerFg = '#0b1019';
+        } else if (ent.kind === 'alchemy_bench') {
+          markerChar = '+';
+          markerBg = '#10b981';
+          markerFg = '#0b1019';
+        } else if (ent.kind === 'bed_rest') {
+          markerChar = 'Z';
+          markerBg = '#38bdf8';
+          markerFg = '#0b1019';
         }
 
         if (markerChar && !used) {
@@ -239,10 +255,15 @@ export const WorldCanvas: React.FC<WorldCanvasProps> = ({
 
         let lx = pxCenter;
         let ly = pyCenter;
-        if (portal.y <= 1) ly = (portal.y + 1) * TILE_SIZE + 11;
-        else if (portal.y >= z.height - 2) ly = (portal.y - 1) * TILE_SIZE + 16;
-        if (portal.x <= 1) lx = (portal.x + 1) * TILE_SIZE + textW / 2 - 6;
-        else if (portal.x >= z.width - 2) lx = (portal.x - 1) * TILE_SIZE - textW / 2 + 12;
+        const isHouseDoor = z.tiles[portal.y]?.[portal.x] === 'house_door';
+        if (isHouseDoor && portal.y < z.height - 2) {
+          ly = pyCenter - 24;
+        } else {
+          if (portal.y <= 1) ly = (portal.y + 1) * TILE_SIZE + 11;
+          else if (portal.y >= z.height - 2) ly = (portal.y - 1) * TILE_SIZE + 16;
+          if (portal.x <= 1) lx = (portal.x + 1) * TILE_SIZE + textW / 2 - 6;
+          else if (portal.x >= z.width - 2) lx = (portal.x - 1) * TILE_SIZE - textW / 2 + 12;
+        }
 
         ctx.fillStyle = '#0d1117';
         ctx.fillRect(Math.floor(lx - textW / 2 - 1), Math.floor(ly - 8), Math.ceil(textW + 2), 16);
@@ -365,8 +386,10 @@ export const WorldCanvas: React.FC<WorldCanvasProps> = ({
           continue;
         }
         if (ent.kind === 'boss') ctx.fillStyle = '#ef4444';
-        else if (ent.kind === 'puzzle') ctx.fillStyle = '#f59e0b';
-        else if (ent.kind === 'clue') ctx.fillStyle = '#38bdf8';
+        else if (ent.kind === 'puzzle' || ent.kind === 'forge_anvil' || ent.kind === 'bounty_board')
+          ctx.fillStyle = '#f59e0b';
+        else if (ent.kind === 'clue' || ent.kind === 'alchemy_bench' || ent.kind === 'bed_rest')
+          ctx.fillStyle = '#38bdf8';
         else if (ent.kind === 'npc_story' || ent.kind === 'npc_healer' || ent.kind === 'npc_merchant')
           ctx.fillStyle = '#facc15';
         else continue;

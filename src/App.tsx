@@ -47,11 +47,31 @@ import {
   ENCOUNTER_TILES,
   ENEMIES,
   ZONES,
+  findHostileMonsterInRange,
+  getDirectionToward,
+  isBossSealed,
   pickWeightedEncounter,
 } from './engine/world';
+import {
+  ELEMENT_META,
+  addMaterials,
+  applyItemUpgrade,
+  applyRuneInfusion,
+  evaluateWeaponBuildEffect,
+  getContractProgress,
+  getUpgradePlan,
+  hasMaterials,
+  rollEnemyMaterialDrops,
+  spendMaterials,
+  type AlchemyRecipe,
+  type ForgeRecipe,
+  type HuntContract,
+  type RuneInfusion,
+} from './engine/crafting';
 import { sound } from './engine/sound';
 import { TitleScreen } from './components/TitleScreen';
 import { WorldCanvas } from './components/WorldCanvas';
+import { ForgeModal, type HouseStationMode } from './components/ForgeModal';
 import {
   BattleScene,
   COMBAT_CONSUMABLES,
@@ -79,21 +99,26 @@ import {
 } from './engine/story';
 
 const SAVE_KEY = 'thaisgard_rpg_save_v1';
+const SAVE_SLOT_COUNT = 3;
 
 interface SavedBundle {
   player: PlayerState;
   omen: ZoneOmen;
+  savedAt?: number;
 }
 
-function loadSavedBundle(): SavedBundle | null {
+interface MultiSlotSaveStore {
+  version: 2;
+  activeSlot: number;
+  slots: (SavedBundle | null)[];
+}
+
+function normalizeSavedBundle(raw: unknown): SavedBundle | null {
   try {
-    const raw = localStorage.getItem(SAVE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as SavedBundle;
+    const parsed = raw as SavedBundle;
     if (!parsed?.player?.name || !parsed?.player?.zone || !ZONES[parsed.player.zone]) {
       return null;
     }
-    // Migrate older saves seamlessly into the expanded v2 story, clues, traits & 28x20 world
     const baseStory = createInitialStory();
     if (!parsed.player.story) {
       const bosses = parsed.player.defeatedBosses ?? [];
@@ -105,14 +130,16 @@ function loadSavedBundle(): SavedBundle | null {
       parsed.player.story = {
         ...baseStory,
         ...parsed.player.story,
+        flags: Array.isArray(parsed.player.story.flags) ? parsed.player.story.flags : [],
         traits: parsed.player.story.traits ?? baseStory.traits,
-        clues: parsed.player.story.clues ?? [],
-        puzzlesSolved: parsed.player.story.puzzlesSolved ?? [],
+        clues: Array.isArray(parsed.player.story.clues) ? parsed.player.story.clues : [],
+        puzzlesSolved: Array.isArray(parsed.player.story.puzzlesSolved)
+          ? parsed.player.story.puzzlesSolved
+          : [],
         bestiary: parsed.player.story.bestiary ?? {},
       };
     }
 
-    // Ensure saved coordinates sit on a walkable tile in the upgraded 28x20 maps
     const z = ZONES[parsed.player.zone];
     const outOfBounds =
       parsed.player.x < 1 ||
@@ -130,6 +157,41 @@ function loadSavedBundle(): SavedBundle | null {
     return parsed;
   } catch {
     return null;
+  }
+}
+
+function loadSaveSlots(): (SavedBundle | null)[] {
+  const empty: (SavedBundle | null)[] = Array.from({ length: SAVE_SLOT_COUNT }, () => null);
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw) as Partial<MultiSlotSaveStore> & Partial<SavedBundle>;
+    if (Array.isArray(parsed?.slots)) {
+      return Array.from({ length: SAVE_SLOT_COUNT }, (_, idx) =>
+        normalizeSavedBundle(parsed.slots?.[idx])
+      );
+    }
+    // Migrate legacy single-save format seamlessly into Slot 1
+    const legacy = normalizeSavedBundle(parsed);
+    if (legacy) {
+      empty[0] = legacy;
+    }
+    return empty;
+  } catch {
+    return empty;
+  }
+}
+
+function persistSaveSlots(slots: (SavedBundle | null)[], activeSlot: number) {
+  try {
+    const payload: MultiSlotSaveStore = {
+      version: 2,
+      activeSlot,
+      slots,
+    };
+    localStorage.setItem(SAVE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota errors
   }
 }
 
@@ -183,20 +245,20 @@ function nowTimeStr(): string {
 }
 
 export default function App() {
-  const [savedBundle, setSavedBundle] = useState<SavedBundle | null>(() => loadSavedBundle());
+  const [saveSlots, setSaveSlots] = useState<(SavedBundle | null)[]>(() => loadSaveSlots());
+  const [activeSlot, setActiveSlot] = useState<number>(0);
   const [screen, setScreen] = useState<GameScreen>('TITLE_MENU');
   const [player, setPlayer] = useState<PlayerState>(() =>
-    savedBundle ? savedBundle.player : createNewPlayer('Aventureiro', 'knight')
+    createNewPlayer('Aventureiro', 'knight')
   );
-  const [omen, setOmen] = useState<ZoneOmen>(() =>
-    savedBundle ? savedBundle.omen : rollZoneOmen(ZONES.vila.name, true)
-  );
+  const [omen, setOmen] = useState<ZoneOmen>(() => rollZoneOmen(ZONES.vila.name, true));
   const [walkStep, setWalkStep] = useState(0);
   const [statusBanner, setStatusBanner] = useState<string>(
     'Bem-vindo à Vila de Thaisgard! Caminhe para o norte (Bosque) ou leste (Cripta).'
   );
   const [combat, setCombat] = useState<CombatState | null>(null);
   const [townModal, setTownModal] = useState<'healer' | 'merchant' | null>(null);
+  const [houseStationModal, setHouseStationModal] = useState<HouseStationMode | null>(null);
   const [eventModal, setEventModal] = useState<ActiveEventModal | null>(null);
   const [activePuzzle, setActivePuzzle] = useState<ActivePuzzleModal | null>(null);
   const [activeDialogue, setActiveDialogue] = useState<ActiveDialogue | null>(null);
@@ -218,6 +280,7 @@ export default function App() {
   const floatIdRef = useRef(1);
   const logIdRef = useRef(1);
   const stepsSinceEncounterRef = useRef(0);
+  const aggroCooldownRef = useRef<Record<string, number>>({});
   const enemyTurnTimeoutRef = useRef<number | null>(null);
 
   const zone = ZONES[player.zone];
@@ -233,18 +296,18 @@ export default function App() {
     []
   );
 
-  // Persist save automatically whenever player or omen changes during active play
+  // Persist active slot automatically whenever player or omen changes during active play
   useEffect(() => {
     if (screen === 'PLAYING' || screen === 'COMBAT') {
-      const bundle: SavedBundle = { player, omen };
-      try {
-        localStorage.setItem(SAVE_KEY, JSON.stringify(bundle));
-        setSavedBundle(bundle);
-      } catch {
-        // Ignore storage quota errors
-      }
+      const bundle: SavedBundle = { player, omen, savedAt: Date.now() };
+      setSaveSlots((prev) => {
+        const next = [...prev];
+        next[activeSlot] = bundle;
+        persistSaveSlots(next, activeSlot);
+        return next;
+      });
     }
-  }, [player, omen, screen]);
+  }, [player, omen, screen, activeSlot]);
 
   // Clear pending combat timeout on unmount
   useEffect(() => {
@@ -362,6 +425,7 @@ export default function App() {
       const nextZone = ZONES[targetZone];
       const newOmen = rollZoneOmen(nextZone.name, nextZone.dangerTier === 0);
       stepsSinceEncounterRef.current = 0;
+      aggroCooldownRef.current = {};
       setOmen(newOmen);
       setPlayer((prev) => ({
         ...prev,
@@ -425,6 +489,30 @@ export default function App() {
         setTownModal('merchant');
         return;
       }
+      if (ent.kind === 'forge_anvil') {
+        sound.click();
+        setHouseStationModal('forge');
+        return;
+      }
+      if (ent.kind === 'bounty_board') {
+        sound.click();
+        setHouseStationModal('bounty');
+        return;
+      }
+      if (ent.kind === 'alchemy_bench') {
+        sound.click();
+        setHouseStationModal('alchemy');
+        return;
+      }
+      if (ent.kind === 'bed_rest') {
+        sound.heal();
+        setPlayer((prev) => {
+          const d = computeDerivedStats(prev);
+          return { ...prev, hp: d.maxHp, mp: d.maxMp, maxHp: d.maxHp, maxMp: d.maxMp };
+        });
+        setStatusBanner('Você descansou no Arquivo Real! HP e MP 100% restaurados.');
+        return;
+      }
       if (ent.kind === 'puzzle' && ent.puzzleId) {
         if (player.story.puzzlesSolved.includes(ent.puzzleId)) {
           sound.click();
@@ -452,6 +540,13 @@ export default function App() {
       }
       if (ent.kind === 'boss' || ent.kind === 'elite') {
         if (player.defeatedBosses.includes(ent.id)) return;
+        if (isBossSealed(ent, player.defeatedBosses)) {
+          sound.miss();
+          setStatusBanner(
+            ent.sealMessage ?? 'Um selo rúnico protege este chefe! Derrote primeiro o Guardião Elite da masmorra.'
+          );
+          return;
+        }
         if (ent.enemyTemplateId) {
           startCombat(ent.enemyTemplateId, ent.id);
         }
@@ -542,7 +637,7 @@ export default function App() {
   // --- 8-Way Grid Movement with Smooth Wall-Sliding, Portal Locks & Calm Encounter Pacing ---
   const movePlayer = useCallback(
     (dir: MoveDirection) => {
-      if (screen !== 'PLAYING' || townModal || eventModal || activeDialogue || activePuzzle) return;
+      if (screen !== 'PLAYING' || townModal || houseStationModal || eventModal || activeDialogue || activePuzzle) return;
 
       const dx = dir.includes('right') ? 1 : dir.includes('left') ? -1 : 0;
       const dy = dir.includes('down') ? 1 : dir.includes('up') ? -1 : 0;
@@ -626,6 +721,15 @@ export default function App() {
       const entityAtTarget = findEntityAt(nx, ny);
       if (entityAtTarget) {
         if (entityAtTarget.kind === 'boss' || entityAtTarget.kind === 'elite') {
+          if (isBossSealed(entityAtTarget, player.defeatedBosses)) {
+            sound.miss();
+            setPlayer((p) => ({ ...p, facing: facingDir }));
+            setStatusBanner(
+              entityAtTarget.sealMessage ??
+                'Um selo rúnico protege este chefe! Derrote primeiro o Guardião Elite da masmorra.'
+            );
+            return;
+          }
           const revealFlag = `revealed_${entityAtTarget.id}`;
           setPlayer((p) => ({
             ...p,
@@ -647,6 +751,44 @@ export default function App() {
       const targetTile = zone.tiles[ny][nx];
       if (BLOCKING_TILES.has(targetTile)) {
         setPlayer((p) => ({ ...p, facing: facingDir }));
+        return;
+      }
+
+      // Check if stepping here entered a hidden/hostile monster's expanded contact range (with line-of-sight)
+      const hostileMonster = findHostileMonsterInRange(
+        zone,
+        nx,
+        ny,
+        player.defeatedBosses,
+        aggroCooldownRef.current
+      );
+      if (hostileMonster) {
+        const revealFlag = `revealed_${hostileMonster.id}`;
+        const wasHidden = !player.story.flags.includes(revealFlag);
+        const faceMonster = getDirectionToward(
+          nx,
+          ny,
+          hostileMonster.x,
+          hostileMonster.y,
+          facingDir
+        );
+        sound.step();
+        setWalkStep((s) => (s + 1) % 4);
+        setPlayer((prev) => ({
+          ...prev,
+          x: nx,
+          y: ny,
+          facing: faceMonster,
+          story: prev.story.flags.includes(revealFlag)
+            ? prev.story
+            : { ...prev.story, flags: [...prev.story.flags, revealFlag] },
+        }));
+        setStatusBanner(
+          wasHidden
+            ? `Emboscada hostil! ${hostileMonster.name} detectou você e saltou das sombras!`
+            : `${hostileMonster.name} percebeu sua aproximação e investiu contra você!`
+        );
+        interactWithEntity(hostileMonster);
         return;
       }
 
@@ -724,6 +866,7 @@ export default function App() {
     [
       screen,
       townModal,
+      houseStationModal,
       eventModal,
       activeDialogue,
       activePuzzle,
@@ -744,7 +887,7 @@ export default function App() {
   // Tap-on-tile handler supporting 8-way diagonal steps (never auto-interacts; use Gamepad [A])
   const handleTileTap = useCallback(
     (tx: number, ty: number) => {
-      if (screen !== 'PLAYING' || townModal || eventModal || activeDialogue || activePuzzle) return;
+      if (screen !== 'PLAYING' || townModal || houseStationModal || eventModal || activeDialogue || activePuzzle) return;
       const dx = tx - player.x;
       const dy = ty - player.y;
       if (dx === 0 && dy === 0) return;
@@ -953,6 +1096,7 @@ export default function App() {
         });
       }
 
+      const droppedMaterials = rollEnemyMaterialDrops(enemy);
       let leveledUp = false;
       let newLevel = player.level;
 
@@ -1012,6 +1156,7 @@ export default function App() {
             droppedItem && prev.inventory.length < 24
               ? [droppedItem, ...prev.inventory]
               : prev.inventory,
+          materials: addMaterials(prev.materials, droppedMaterials),
           blessing: nextBlessing,
           story: nextStory,
         };
@@ -1051,6 +1196,7 @@ export default function App() {
                 xp: xpGain,
                 gold: goldGain,
                 loot: droppedItem,
+                materials: droppedMaterials,
                 leveledUp,
                 newLevel,
               },
@@ -1078,7 +1224,7 @@ export default function App() {
         let floats = [...snapshotCombat.floatingTexts];
         let dotDmg = 0;
 
-        // Apply Burn & Bleed DoT on Enemy at start of enemy turn
+        // Apply Burn, Bleed & Venom Poison DoT on Enemy at start of enemy turn
         if (enemy.status.burnTurns > 0) {
           const b = rollDie(6) + Math.floor(player.level / 2);
           dotDmg += b;
@@ -1090,6 +1236,12 @@ export default function App() {
           dotDmg += bl;
           enemy.status.bleedTurns -= 1;
           floats = pushFloatingText(floats, 'enemy', `-${bl} Sangue`, 'status');
+        }
+        if (enemy.status.poisonTurns > 0) {
+          const ps = rollDie(6) + Math.max(2, Math.floor(player.level * 0.8));
+          dotDmg += ps;
+          enemy.status.poisonTurns -= 1;
+          floats = pushFloatingText(floats, 'enemy', `-${ps} Veneno`, 'status');
         }
 
         if (dotDmg > 0) {
@@ -1105,6 +1257,9 @@ export default function App() {
           }
         }
 
+        // Boss Enrage Phase (<50% HP) makes weapon builds & defenses critical!
+        const isEnraged = Boolean(enemy.enrageName && enemy.hp <= enemy.maxHp * 0.5);
+
         // Enemy attacks Player using D&D d20 vs Player AC
         const effectiveAC =
           derived.ac +
@@ -1113,7 +1268,7 @@ export default function App() {
 
         const isSpecial = enemy.intent === 'special';
         const d20 = rollD20('normal');
-        const totalAttack = d20.result + enemy.atkBonus + (isSpecial ? 1 : 0);
+        const totalAttack = d20.result + enemy.atkBonus + (isSpecial ? 1 : 0) + (isEnraged ? 2 : 0);
         const isHit = d20.critical === 'nat20' || (d20.critical !== 'nat1' && totalAttack >= effectiveAC);
 
         let nextPlayerHp = currentPlayerHp;
@@ -1123,6 +1278,9 @@ export default function App() {
         if (isHit) {
           const baseRoll = rollDice(enemy.damageDice[0], enemy.damageDice[1]);
           let dmg = baseRoll.total + enemy.damageBonus + (isSpecial && enemy.specialEffect === 'heavy' ? 4 : 0);
+          if (isEnraged) {
+            dmg = Math.round(dmg * 1.25);
+          }
           if (d20.critical === 'nat20') {
             dmg = Math.round(dmg * 1.65);
           }
@@ -1149,22 +1307,27 @@ export default function App() {
             extraNote = ` ${enemy.name} drenou ${healE} HP!`;
           }
 
-          actionSummary = `${enemy.name} usou ${isSpecial ? enemy.specialName : 'Ataque'} (d20 [${d20.result}] + ${enemy.atkBonus} = ${totalAttack} vs CA ${effectiveAC}) e causou ${dmg} de dano!${extraNote}`;
+          const attackLabel = isEnraged
+            ? `${enemy.enrageName}!`
+            : isSpecial
+            ? enemy.specialName
+            : 'Ataque';
+          actionSummary = `${enemy.name} usou ${attackLabel} (d20 [${d20.result}] + ${enemy.atkBonus + (isEnraged ? 2 : 0)} = ${totalAttack} vs CA ${effectiveAC}) e causou ${dmg} de dano!${extraNote}`;
           appendDiceLog({
             category: 'combat',
             summary: `${enemy.name} acertou (-${dmg} HP)`,
-            detail: `d20 [${d20.result}] + ${enemy.atkBonus} = ${totalAttack} vs CA ${effectiveAC}`,
+            detail: `d20 [${d20.result}] + ${enemy.atkBonus + (isEnraged ? 2 : 0)} = ${totalAttack} vs CA ${effectiveAC}`,
             roll: d20.result,
             critical: d20.critical,
           });
         } else {
           sound.miss();
           floats = pushFloatingText(floats, 'player', 'ESQUIVOU', 'miss');
-          actionSummary = `${enemy.name} errou o golpe (d20 [${d20.result}] + ${enemy.atkBonus} = ${totalAttack} vs sua CA ${effectiveAC})!`;
+          actionSummary = `${enemy.name} errou o golpe (d20 [${d20.result}] + ${enemy.atkBonus + (isEnraged ? 2 : 0)} = ${totalAttack} vs sua CA ${effectiveAC})!`;
           appendDiceLog({
             category: 'combat',
             summary: `Você desviou de ${enemy.name}`,
-            detail: `d20 [${d20.result}] + ${enemy.atkBonus} = ${totalAttack} vs CA ${effectiveAC}`,
+            detail: `d20 [${d20.result}] + ${enemy.atkBonus + (isEnraged ? 2 : 0)} = ${totalAttack} vs CA ${effectiveAC}`,
             roll: d20.result,
             critical: d20.critical,
           });
@@ -1185,8 +1348,8 @@ export default function App() {
         }
         const nextShield = Math.max(0, snapshotCombat.playerShieldTurns - 1);
 
-        // Next enemy intent
-        enemy.intent = Math.random() < 0.38 ? 'special' : 'attack';
+        // Next enemy intent (enraged bosses use specials more often!)
+        enemy.intent = Math.random() < (isEnraged ? 0.56 : 0.38) ? 'special' : 'attack';
 
         setPlayer((p) => ({ ...p, hp: nextPlayerHp, mp: currentPlayerMp }));
 
@@ -1238,22 +1401,25 @@ export default function App() {
   const handleBasicAttack = () => {
     if (!combat || combat.turn !== 'player') return;
 
+    const buildFx = evaluateWeaponBuildEffect(player.equipment.weapon, combat.enemy);
     const statMod = getModifier(derived.totalAttributes[derived.primaryStat]);
     const d20 = rollD20(combat.combo >= 3 ? 'advantage' : 'normal');
-    const total = d20.result + derived.atkBonus;
+    const effAtkBonus = derived.atkBonus + buildFx.accuracyBonus;
+    const total = d20.result + effAtkBonus;
     const isCrit = d20.result >= derived.critThreshold;
     const isHit = isCrit || (d20.critical !== 'nat1' && total >= combat.enemy.ac);
 
-    let enemy = { ...combat.enemy };
+    let enemy = { ...combat.enemy, status: { ...combat.enemy.status } };
     let floats = [...combat.floatingTexts];
     let nextHp = player.hp;
-    const nextMp = Math.min(derived.maxMp, player.mp + 3); // Basic attack restores 3 MP (hack-and-slash flow!)
+    let nextMp = Math.min(derived.maxMp, player.mp + 3);
     let nextCombo = combat.combo;
     let msg = '';
 
     if (isHit) {
       const dmgRoll = rollDice(1, 8);
       let dmg = Math.max(2, dmgRoll.total + derived.weaponAtk + statMod);
+      dmg = Math.max(2, Math.round(dmg * buildFx.damageMultiplier));
       if (isCrit) {
         dmg = Math.round(dmg * 1.85);
         sound.crit();
@@ -1263,33 +1429,44 @@ export default function App() {
         floats = pushFloatingText(floats, 'enemy', `-${dmg}`, 'damage');
       }
 
+      if (buildFx.callout) {
+        floats = pushFloatingText(floats, 'enemy', buildFx.callout, 'status');
+      }
+      if (buildFx.applyBurn) enemy.status.burnTurns = Math.max(enemy.status.burnTurns, 2);
+      if (buildFx.applyPoison) enemy.status.poisonTurns = Math.max(enemy.status.poisonTurns, 3);
+      if (buildFx.bonusMpRegen > 0) {
+        nextMp = Math.min(derived.maxMp, nextMp + buildFx.bonusMpRegen);
+      }
+
       enemy.hp = Math.max(0, enemy.hp - dmg);
       nextCombo = Math.min(3, combat.combo + 1);
 
       let stealNote = '';
-      if (derived.lifeStealPct > 0) {
-        const stolen = Math.max(1, Math.round((dmg * derived.lifeStealPct) / 100));
+      const totalStealPct = derived.lifeStealPct + Math.round(buildFx.bonusHealPct * 100);
+      if (totalStealPct > 0) {
+        const stolen = Math.max(1, Math.round((dmg * totalStealPct) / 100));
         nextHp = Math.min(derived.maxHp, nextHp + stolen);
         floats = pushFloatingText(floats, 'player', `+${stolen}`, 'heal');
-        stealNote = ` (+${stolen} Roubo de Vida)`;
+        stealNote = ` (+${stolen} HP)`;
       }
 
-      msg = `${isCrit ? 'CRÍTICO! ' : ''}Ataque acertou (d20 [${d20.rolls.join('/')}] ${formatMod(derived.atkBonus)} = ${total} vs CA ${enemy.ac}) causando ${dmg} de dano!${stealNote}`;
+      const fxNote = buildFx.callout ? ` [${buildFx.callout}]` : '';
+      msg = `${isCrit ? 'CRÍTICO! ' : ''}Ataque acertou (d20 [${d20.rolls.join('/')}] ${formatMod(effAtkBonus)} = ${total} vs CA ${enemy.ac}) causando ${dmg} de dano!${fxNote}${stealNote}`;
       appendDiceLog({
         category: 'combat',
         summary: `${isCrit ? 'Crítico! ' : ''}Ataque: -${dmg} HP`,
-        detail: `d20 [${d20.rolls.join('/')}] ${formatMod(derived.atkBonus)} = ${total} vs CA ${enemy.ac}`,
+        detail: `d20 [${d20.rolls.join('/')}] ${formatMod(effAtkBonus)} = ${total} vs CA ${enemy.ac}${fxNote}`,
         roll: d20.result,
         critical: isCrit ? 'nat20' : d20.critical,
       });
     } else {
       sound.miss();
       floats = pushFloatingText(floats, 'enemy', 'ERROU', 'miss');
-      msg = `Seu golpe errou (d20 [${d20.rolls.join('/')}] ${formatMod(derived.atkBonus)} = ${total} vs CA ${enemy.ac}).`;
+      msg = `Seu golpe errou (d20 [${d20.rolls.join('/')}] ${formatMod(effAtkBonus)} = ${total} vs CA ${enemy.ac}).`;
       appendDiceLog({
         category: 'combat',
         summary: 'Ataque errou',
-        detail: `d20 [${d20.rolls.join('/')}] ${formatMod(derived.atkBonus)} = ${total} vs CA ${enemy.ac}`,
+        detail: `d20 [${d20.rolls.join('/')}] ${formatMod(effAtkBonus)} = ${total} vs CA ${enemy.ac}`,
         roll: d20.result,
         critical: d20.critical,
       });
@@ -1353,9 +1530,10 @@ export default function App() {
       msg = `"${skill.tibiaIncantation}!" ${skill.name} ativou barreira defensiva (+4 CA por 3 turnos).`;
       anim = 'idle';
     } else {
-      // Offensive attack / spell
+      // Offensive attack / spell — inherits equipped weapon's elemental build synergy!
+      const buildFx = evaluateWeaponBuildEffect(player.equipment.weapon, enemy);
       const d20 = rollD20('normal');
-      const hitTotal = d20.result + derived.atkBonus + 1;
+      const hitTotal = d20.result + derived.atkBonus + 1 + buildFx.accuracyBonus;
       const isCrit = !skill.autoHit && d20.result >= derived.critThreshold;
       const isHit = skill.autoHit || isCrit || (d20.critical !== 'nat1' && hitTotal >= enemy.ac);
 
@@ -1366,12 +1544,14 @@ export default function App() {
           (skill.comboRequired ? statMod * 2 : statMod) +
           Math.floor(derived.weaponAtk * 0.85) +
           (skill.bonusDamage ?? 0);
+        dmg = Math.round(dmg * buildFx.damageMultiplier);
         if (isCrit) dmg = Math.round(dmg * 1.75);
         dmg = Math.max(4, dmg);
 
         enemy.hp = Math.max(0, enemy.hp - dmg);
-        if (skill.statusEffect === 'burn') enemy.status.burnTurns = 2;
+        if (skill.statusEffect === 'burn' || buildFx.applyBurn) enemy.status.burnTurns = 2;
         if (skill.statusEffect === 'bleed') enemy.status.bleedTurns = 2;
+        if (buildFx.applyPoison) enemy.status.poisonTurns = Math.max(enemy.status.poisonTurns, 3);
 
         if (isCrit) sound.crit();
         else if (skill.type === 'spell') sound.spell();
@@ -1383,21 +1563,25 @@ export default function App() {
           isCrit ? `CRÍT -${dmg}!` : `-${dmg}`,
           isCrit ? 'crit' : 'damage'
         );
+        if (buildFx.callout) {
+          floats = pushFloatingText(floats, 'enemy', buildFx.callout, 'status');
+        }
 
-        msg = `"${skill.tibiaIncantation}!" ${skill.name} causou ${dmg} de dano${skill.autoHit ? ' garantido' : ''}!`;
+        const fxNote = buildFx.callout ? ` [${buildFx.callout}]` : '';
+        msg = `"${skill.tibiaIncantation}!" ${skill.name} causou ${dmg} de dano${skill.autoHit ? ' garantido' : ''}!${fxNote}`;
         appendDiceLog({
           category: 'combat',
           summary: `${skill.name}: -${dmg} HP`,
           detail: skill.autoHit
-            ? `Acerto garantido · ${skill.diceCount}d${skill.diceSides} [${dmgRoll.rolls.join('+')}]`
-            : `d20 [${d20.result}] ${formatMod(derived.atkBonus + 1)} = ${hitTotal} vs CA ${enemy.ac}`,
+            ? `Acerto garantido · ${skill.diceCount}d${skill.diceSides} [${dmgRoll.rolls.join('+')}]${fxNote}`
+            : `d20 [${d20.result}] ${formatMod(derived.atkBonus + 1 + buildFx.accuracyBonus)} = ${hitTotal} vs CA ${enemy.ac}${fxNote}`,
           roll: skill.autoHit ? undefined : d20.result,
           critical: isCrit ? 'nat20' : undefined,
         });
       } else {
         sound.miss();
         floats = pushFloatingText(floats, 'enemy', 'ERROU', 'miss');
-        msg = `"${skill.tibiaIncantation}!" ${skill.name} passou raspando (d20 [${d20.result}] + ${derived.atkBonus + 1} = ${hitTotal} vs CA ${enemy.ac}).`;
+        msg = `"${skill.tibiaIncantation}!" ${skill.name} passou raspando (d20 [${d20.result}] + ${derived.atkBonus + 1 + buildFx.accuracyBonus} = ${hitTotal} vs CA ${enemy.ac}).`;
         anim = 'idle';
       }
     }
@@ -1538,9 +1722,16 @@ export default function App() {
 
     if (total >= dc || d20.critical === 'nat20') {
       stepsSinceEncounterRef.current = 0;
+      if (combat.sourceEntityId) {
+        aggroCooldownRef.current[combat.sourceEntityId] = Date.now() + 4500;
+      }
       setCombat(null);
       setScreen('PLAYING');
-      setStatusBanner(`Você escapou de ${combat.enemy.name} com um teste de Destreza (${total} vs CD ${dc})!`);
+      setStatusBanner(
+        combat.sourceEntityId
+          ? `Você escapou de ${combat.enemy.name} (${total} vs CD ${dc})! Afaste-se antes que ataque novamente.`
+          : `Você escapou de ${combat.enemy.name} com um teste de Destreza (${total} vs CD ${dc})!`
+      );
     } else {
       const floats = pushFloatingText(combat.floatingTexts, 'player', 'PRESO!', 'miss');
       const updatedCombat: CombatState = {
@@ -1959,14 +2150,15 @@ export default function App() {
     setStatusBanner(`Vendidos ${commons.length} itens comuns por +${totalGold} gp.`);
   };
 
-  // --- Game Lifecycle ---
-  const handleStartNewGame = (name: string, vocation: VocationId) => {
+  // --- Game Lifecycle (Multi-Slot 3-Player Saves) ---
+  const handleStartNewGame = (slotIndex: number, name: string, vocation: VocationId) => {
     if (enemyTurnTimeoutRef.current !== null) {
       window.clearTimeout(enemyTurnTimeoutRef.current);
     }
     const fresh = createNewPlayer(name, vocation);
     const startOmen = rollZoneOmen(ZONES.vila.name, true);
     stepsSinceEncounterRef.current = 0;
+    setActiveSlot(slotIndex);
     setPlayer(fresh);
     setOmen(startOmen);
     setCombat(null);
@@ -1978,7 +2170,7 @@ export default function App() {
         id: logIdRef.current++,
         timestamp: nowTimeStr(),
         category: 'system',
-        summary: `Jornada iniciada: ${fresh.name} (${VOCATIONS[vocation].name})`,
+        summary: `Slot ${slotIndex + 1} · ${fresh.name} (${VOCATIONS[vocation].name})`,
         detail: 'Explore 8 regiões interligadas, investigue pistas e desvende enigmas antigos.',
       },
     ]);
@@ -1988,16 +2180,31 @@ export default function App() {
     setActiveDialogue(buildIntroDialogue(fresh.name));
   };
 
-  const handleContinueGame = () => {
-    if (!savedBundle) return;
+  const handleContinueSlot = (slotIndex: number) => {
+    const chosen = saveSlots[slotIndex];
+    if (!chosen) return;
     sound.click();
     stepsSinceEncounterRef.current = 0;
-    setPlayer(savedBundle.player);
-    setOmen(savedBundle.omen);
+    setActiveSlot(slotIndex);
+    setPlayer(chosen.player);
+    setOmen(chosen.omen);
     setCombat(null);
+    setTownModal(null);
+    setEventModal(null);
     setActivePuzzle(null);
+    setActiveDialogue(null);
     setScreen('PLAYING');
-    setStatusBanner(`De volta à ${ZONES[savedBundle.player.zone].name}!`);
+    setStatusBanner(`Slot ${slotIndex + 1} · De volta à ${ZONES[chosen.player.zone].name}!`);
+  };
+
+  const handleDeleteSlot = (slotIndex: number) => {
+    sound.miss();
+    setSaveSlots((prev) => {
+      const next = [...prev];
+      next[slotIndex] = null;
+      persistSaveSlots(next, activeSlot);
+      return next;
+    });
   };
 
   const handleRespawnTown = () => {
@@ -2024,19 +2231,22 @@ export default function App() {
   if (screen === 'TITLE_MENU') {
     return (
       <TitleScreen
-        hasSavedGame={Boolean(savedBundle)}
-        savedSummary={
-          savedBundle
+        saveSlots={saveSlots.map((slot, idx) =>
+          slot
             ? {
-                name: savedBundle.player.name,
-                level: savedBundle.player.level,
-                vocation: savedBundle.player.vocation,
-                zoneName: ZONES[savedBundle.player.zone].name,
+                slotIndex: idx,
+                name: slot.player.name,
+                level: slot.player.level,
+                vocation: slot.player.vocation,
+                zoneName: ZONES[slot.player.zone].name,
+                gold: slot.player.gold,
+                savedAt: slot.savedAt,
               }
-            : undefined
-        }
+            : null
+        )}
         onStartNewGame={handleStartNewGame}
-        onContinueGame={handleContinueGame}
+        onContinueSlot={handleContinueSlot}
+        onDeleteSlot={handleDeleteSlot}
       />
     );
   }
@@ -2736,6 +2946,139 @@ export default function App() {
           onBuyMysteryGear={handleBuyMysteryGear}
           onSellItem={handleSellItem}
           onSellAllCommon={handleSellAllCommon}
+        />
+      )}
+
+      {/* House Crafting Stations: Forge Builds / Tavern Bounties / Archive Alchemy */}
+      {houseStationModal && (
+        <ForgeModal
+          mode={houseStationModal}
+          player={player}
+          onClose={() => setHouseStationModal(null)}
+          onCraftRecipe={(recipe: ForgeRecipe) => {
+            if (player.gold < recipe.goldCost || !hasMaterials(player.materials, recipe.materials)) return;
+            sound.loot();
+            const craftedItem: LootItem = {
+              ...recipe.item,
+              id: `forged_${recipe.id}_${Date.now()}`,
+            };
+            setPlayer((prev) => {
+              const prevEquipped = prev.equipment[craftedItem.slot];
+              const nextInv = prevEquipped
+                ? [prevEquipped, ...prev.inventory].slice(0, 24)
+                : prev.inventory;
+              const updated: PlayerState = {
+                ...prev,
+                gold: prev.gold - recipe.goldCost,
+                materials: spendMaterials(prev.materials, recipe.materials),
+                equipment: { ...prev.equipment, [craftedItem.slot]: craftedItem },
+                inventory: nextInv,
+              };
+              const d = computeDerivedStats(updated);
+              return {
+                ...updated,
+                maxHp: d.maxHp,
+                maxMp: d.maxMp,
+                hp: Math.min(d.maxHp, updated.hp),
+                mp: Math.min(d.maxMp, updated.mp),
+              };
+            });
+            setStatusBanner(`Forjado e equipado: ${craftedItem.name}!`);
+          }}
+          onUpgradeSlot={(slot: EquipmentSlot) => {
+            const current = player.equipment[slot];
+            if (!current) return;
+            const plan = getUpgradePlan(current);
+            if (!plan || player.gold < plan.goldCost || !hasMaterials(player.materials, plan.materials)) return;
+            sound.levelUp();
+            const upgraded = applyItemUpgrade(current, plan);
+            setPlayer((prev) => {
+              const updated: PlayerState = {
+                ...prev,
+                gold: prev.gold - plan.goldCost,
+                materials: spendMaterials(prev.materials, plan.materials),
+                equipment: { ...prev.equipment, [slot]: upgraded },
+              };
+              const d = computeDerivedStats(updated);
+              return {
+                ...updated,
+                maxHp: d.maxHp,
+                maxMp: d.maxMp,
+                hp: Math.min(d.maxHp, updated.hp),
+                mp: Math.min(d.maxMp, updated.mp),
+              };
+            });
+            setStatusBanner(`Têmpera concluída! ${upgraded.name} está mais letal.`);
+          }}
+          onInfuseRune={(rune: RuneInfusion) => {
+            const current = player.equipment.weapon;
+            if (!current || player.gold < rune.goldCost || !hasMaterials(player.materials, rune.materials)) return;
+            sound.spell();
+            const infused = applyRuneInfusion(current, rune);
+            setPlayer((prev) => ({
+              ...prev,
+              gold: prev.gold - rune.goldCost,
+              materials: spendMaterials(prev.materials, rune.materials),
+              equipment: { ...prev.equipment, weapon: infused },
+            }));
+            setStatusBanner(
+              `${infused.name} encantada com ${ELEMENT_META[rune.element].label}!`
+            );
+          }}
+          onCraftAlchemy={(recipe: AlchemyRecipe) => {
+            if (player.gold < recipe.goldCost || !hasMaterials(player.materials, recipe.materials)) return;
+            sound.heal();
+            setPlayer((prev) => ({
+              ...prev,
+              gold: prev.gold - recipe.goldCost,
+              materials: spendMaterials(prev.materials, recipe.materials),
+              consumables: {
+                ...prev.consumables,
+                [recipe.consumableKey]: prev.consumables[recipe.consumableKey] + recipe.quantity,
+              },
+            }));
+            setStatusBanner(`Alquimia concluída: ${recipe.name} adicionadas à mochila!`);
+          }}
+          onClaimContract={(contract: HuntContract) => {
+            if ((player.bountiesClaimed ?? []).includes(contract.id)) return;
+            if (getContractProgress(player, contract) < contract.targetKills) return;
+            sound.levelUp();
+            setPlayer((prev) => {
+              let nextXp = prev.xp + contract.rewardXp;
+              let nextLv = prev.level;
+              let nextXpReq = prev.xpToNext;
+              let nextStatPts = prev.statPoints;
+              let leveled = false;
+              while (nextXp >= nextXpReq) {
+                nextXp -= nextXpReq;
+                nextLv += 1;
+                nextXpReq = xpRequiredForLevel(nextLv);
+                nextStatPts += 2;
+                leveled = true;
+              }
+              const updated: PlayerState = {
+                ...prev,
+                level: nextLv,
+                xp: nextXp,
+                xpToNext: nextXpReq,
+                statPoints: nextStatPts,
+                gold: prev.gold + contract.rewardGold,
+                materials: addMaterials(prev.materials, contract.rewardMaterials),
+                bountiesClaimed: [...(prev.bountiesClaimed ?? []), contract.id],
+              };
+              const d = computeDerivedStats(updated);
+              return {
+                ...updated,
+                maxHp: d.maxHp,
+                maxMp: d.maxMp,
+                hp: leveled ? d.maxHp : Math.min(d.maxHp, updated.hp),
+                mp: leveled ? d.maxMp : Math.min(d.maxMp, updated.mp),
+              };
+            });
+            setStatusBanner(
+              `Contrato "${contract.title}" resgatado! +${contract.rewardGold} gp, +${contract.rewardXp} XP e materiais raros!`
+            );
+          }}
         />
       )}
 

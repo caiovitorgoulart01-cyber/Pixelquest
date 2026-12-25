@@ -20,6 +20,7 @@ import {
 import { RARITY_META, SLOT_LABELS, formatItemStats } from '../engine/loot';
 import { ENEMIES, ZONES, ZONE_ORDER } from '../engine/world';
 import { TRAIT_META, getCurrentQuestObjective } from '../engine/story';
+import { MATERIALS, MATERIAL_ORDER, getMaterialCount } from '../engine/crafting';
 
 export type SideTab = 'hero' | 'bag' | 'dice' | 'map';
 
@@ -313,6 +314,30 @@ export const SidePanel: React.FC<SidePanelProps> = ({
                   <span className="text-emerald-300">Antídoto</span>
                   <span>×{player.consumables.antidote}</span>
                 </div>
+              </div>
+            </div>
+
+            {/* Forge Materials strip */}
+            <div className="space-y-2 pb-3 border-b border-slate-800">
+              <div className="flex items-center justify-between text-xs">
+                <h3 className="font-semibold text-slate-300">Materiais de Forja</h3>
+                <span className="text-[11px] text-amber-300">Use na Forja (NE)</span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 text-[11px] font-mono tabular-nums">
+                {MATERIAL_ORDER.map((matId) => {
+                  const meta = MATERIALS[matId];
+                  const qty = getMaterialCount(player.materials, matId);
+                  return (
+                    <div
+                      key={matId}
+                      title={meta.sourceHint}
+                      className="px-2 py-1.5 rounded-lg bg-[#10141d] border border-slate-800 flex items-center justify-between"
+                    >
+                      <span style={{ color: meta.color }}>{meta.shortName}</span>
+                      <span className="text-slate-200 font-bold">×{qty}</span>
+                    </div>
+                  );
+                })}
               </div>
             </div>
 

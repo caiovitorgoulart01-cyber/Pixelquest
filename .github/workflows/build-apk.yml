@@ -61,23 +61,43 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease -PreactNativeArchitectures=armeabi-v7a,arm64-v8a --no-daemon
 
-      - name: Preparar arquivo APK final
+      - name: Compilar APK de Debug Offline (bundle embutido + logs completos)
+        run: |
+          node -e "
+            const fs = require('fs');
+            const p = 'mobile-rn/android/app/build.gradle';
+            let txt = fs.readFileSync(p, 'utf8');
+            if (!txt.includes('debuggableVariants = []')) {
+              txt = txt.replace(/react\s*\{/, 'react {\n    debuggableVariants = []\n');
+              fs.writeFileSync(p, txt);
+            }
+          "
+          cd mobile-rn/android
+          ./gradlew assembleDebug -PreactNativeArchitectures=armeabi-v7a,arm64-v8a --no-daemon
+
+      - name: Preparar arquivos APK finais (Release + Debug Offline)
         run: |
           mkdir -p release-apk
           cp mobile-rn/android/app/build/outputs/apk/release/app-release.apk release-apk/CronicasDeThaisgard-native-offline.apk
+          cp mobile-rn/android/app/build/outputs/apk/debug/app-debug.apk release-apk/CronicasDeThaisgard-debug-offline.apk
 
-      - name: Publicar APK Nativo para download (Artifact)
+      - name: Publicar APKs para download (Artifact)
         uses: actions/upload-artifact@v4
         with:
-          name: CronicasDeThaisgard-native-offline-apk
-          path: release-apk/CronicasDeThaisgard-native-offline.apk
+          name: CronicasDeThaisgard-native-offline-apks
+          path: release-apk/*.apk
           retention-days: 30
 
-      - name: Publicar link direto de 1 clique (GitHub Release)
+      - name: Publicar links diretos de 1 clique (GitHub Release)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-apk
-          name: Crônicas de Thaisgard — APK Nativo Offline
-          body: Clique em `CronicasDeThaisgard-native-offline.apk` abaixo para baixar e instalar diretamente no Android (100% offline, sem WebView).
-          files: release-apk/CronicasDeThaisgard-native-offline.apk
+          name: Crônicas de Thaisgard — APK Nativo Offline + Debug
+          body: |
+            Baixe diretamente no Android (100% offline, sem WebView):
+            - `CronicasDeThaisgard-native-offline.apk` — versão normal (com botão 🐞 de debug embutido)
+            - `CronicasDeThaisgard-debug-offline.apk` — versão de diagnóstico com bundle offline, stack traces completos e `debuggable=true`
+          files: |
+            release-apk/CronicasDeThaisgard-native-offline.apk
+            release-apk/CronicasDeThaisgard-debug-offline.apk
           make_latest: true

@@ -13,6 +13,10 @@ export type MoveDirection =
 
 export type ZoneId =
   | 'vila'
+  | 'casa_templo'
+  | 'casa_forja'
+  | 'casa_taverna'
+  | 'casa_arquivo'
   | 'bosque'
   | 'ruinas'
   | 'cripta'
@@ -20,6 +24,16 @@ export type ZoneId =
   | 'minas'
   | 'santuario'
   | 'fortaleza';
+
+export type WeaponElement = 'fogo' | 'gelo' | 'veneno' | 'sagrado' | 'sombra' | 'arcano';
+
+export type MaterialId =
+  | 'ferro_bruto'
+  | 'presa_selvagem'
+  | 'essencia_sombria'
+  | 'glandula_veneno'
+  | 'cristal_kazordoon'
+  | 'escama_draconica';
 
 export type Rarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
 
@@ -60,7 +74,9 @@ export interface LootItem {
   rarity: Rarity;
   level: number;
   iconKey: string;
-  element?: 'fogo' | 'gelo' | 'veneno' | 'sagrado' | 'sombra';
+  element?: WeaponElement;
+  upgradeLevel?: number; // 0..5 forged temper tier
+  buildTag?: string;
   stats: ItemStats;
   value: number;
   description: string;
@@ -235,6 +251,8 @@ export interface PlayerState {
     lootBonus: number;
     turnsLeft: number;
   } | null;
+  materials?: Partial<Record<MaterialId, number>>;
+  bountiesClaimed?: string[];
   story: StoryState;
 }
 
@@ -284,7 +302,11 @@ export type WorldEntityKind =
   | 'shrine'
   | 'boss'
   | 'elite'
-  | 'sign';
+  | 'sign'
+  | 'forge_anvil'
+  | 'bounty_board'
+  | 'alchemy_bench'
+  | 'bed_rest';
 
 export interface WorldEntity {
   id: string;
@@ -301,6 +323,8 @@ export interface WorldEntity {
   puzzleId?: PuzzleId;
   requiredFlag?: string;
   lockedMessage?: string;
+  requiredBossDefeated?: string;
+  sealMessage?: string;
 }
 
 export interface ZonePortal {
@@ -374,6 +398,9 @@ export interface EnemyTemplate {
   lootChance: number;
   specialName: string;
   specialEffect?: 'poison' | 'burn' | 'heavy' | 'drain';
+  weakness?: WeaponElement;
+  resistance?: WeaponElement;
+  enrageName?: string;
   lore: string;
   zoneHint: string;
   signatureDropNames: string[];
@@ -414,6 +441,7 @@ export interface CombatState {
     xp: number;
     gold: number;
     loot: LootItem | null;
+    materials?: Partial<Record<MaterialId, number>>;
     leveledUp: boolean;
     newLevel: number;
   };

@@ -247,14 +247,14 @@ export const NativeAnalogStick: React.FC<FloatingAnalogProps> = React.memo(
             const { width, height } = zoneRef.current;
             const half = stickSize / 2;
             const margin = Math.min(half * 0.55, 28);
-            const touchX = Math.max(
-              margin,
-              Math.min(width - margin, evt.nativeEvent.locationX)
-            );
-            const touchY = Math.max(
-              margin,
-              Math.min(height - margin, evt.nativeEvent.locationY)
-            );
+            const rawX = Number.isFinite(evt.nativeEvent?.locationX)
+              ? evt.nativeEvent.locationX
+              : width * 0.46;
+            const rawY = Number.isFinite(evt.nativeEvent?.locationY)
+              ? evt.nativeEvent.locationY
+              : height * 0.6;
+            const touchX = Math.max(margin, Math.min(width - margin, rawX));
+            const touchY = Math.max(margin, Math.min(height - margin, rawY));
 
             basePos.stopAnimation();
             knobPos.stopAnimation();

@@ -4,6 +4,8 @@ import type { CombatState, PlayerState, SkillDefinition, ZoneId, ZoneOmen } from
 import { VOCATIONS, computeDerivedStats } from '../engine/dnd';
 import { drawEntitySprite, drawHero } from '../engine/pixelArt';
 import { RARITY_META, formatItemStats } from '../engine/loot';
+import { ELEMENT_META, MATERIALS } from '../engine/crafting';
+import type { MaterialId } from '../types/game';
 
 export type CombatMenuMode = 'root' | 'skills' | 'items';
 export type CombatConsumableKey = 'healthPotion' | 'manaPotion' | 'suddenDeathRune' | 'antidote';
@@ -35,6 +37,10 @@ interface BattleSceneProps {
 
 const ZONE_ARENA_BG: Record<ZoneId, { sky: string; ground: string; accent: string }> = {
   vila: { sky: '#1f2937', ground: '#4d9242', accent: '#c8a974' },
+  casa_templo: { sky: '#1e293b', ground: '#3a7587', accent: '#fde047' },
+  casa_forja: { sky: '#271c19', ground: '#475569', accent: '#f97316' },
+  casa_taverna: { sky: '#291f14', ground: '#784822', accent: '#facc15' },
+  casa_arquivo: { sky: '#162033', ground: '#5c3820', accent: '#38bdf8' },
   bosque: { sky: '#183526', ground: '#397434', accent: '#6cc258' },
   ruinas: { sky: '#162033', ground: '#475569', accent: '#38bdf8' },
   cripta: { sky: '#1a1b2e', ground: '#3c4252', accent: '#6366f1' },
@@ -275,8 +281,13 @@ export const BattleScene: React.FC<BattleSceneProps> = ({
               <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
                 Nv.{combat.enemy.level} · CA {combat.enemy.ac}
               </span>
+              {combat.enemy.enrageName && combat.enemy.hp > 0 && combat.enemy.hp <= combat.enemy.maxHp * 0.5 && (
+                <span className="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-400 text-rose-200 font-mono text-[9px] font-bold shrink-0 animate-pulse">
+                  FÚRIA!
+                </span>
+              )}
             </div>
-            <div className="flex items-center gap-1.5 text-[10px] text-slate-400 mt-0.5 truncate">
+            <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400 mt-0.5">
               <span className="truncate">
                 Intenção:{' '}
                 <strong
@@ -285,6 +296,19 @@ export const BattleScene: React.FC<BattleSceneProps> = ({
                   {combat.enemy.intent === 'special' ? combat.enemy.specialName : 'Ataque Físico'}
                 </strong>
               </span>
+              {combat.enemy.weakness && (
+                <span
+                  className="font-mono font-semibold shrink-0"
+                  style={{ color: ELEMENT_META[combat.enemy.weakness].color }}
+                >
+                  Fraco:{ELEMENT_META[combat.enemy.weakness].label}
+                </span>
+              )}
+              {combat.enemy.resistance && (
+                <span className="font-mono text-slate-400 shrink-0">
+                  Res:{ELEMENT_META[combat.enemy.resistance].label}
+                </span>
+              )}
               {combat.enemy.status.burnTurns > 0 && (
                 <span className="text-orange-400 font-medium shrink-0">
                   Fogo({combat.enemy.status.burnTurns})
@@ -293,6 +317,11 @@ export const BattleScene: React.FC<BattleSceneProps> = ({
               {combat.enemy.status.bleedTurns > 0 && (
                 <span className="text-rose-400 font-medium shrink-0">
                   Sangue({combat.enemy.status.bleedTurns})
+                </span>
+              )}
+              {combat.enemy.status.poisonTurns > 0 && (
+                <span className="text-emerald-400 font-medium shrink-0">
+                  Veneno({combat.enemy.status.poisonTurns})
                 </span>
               )}
             </div>
@@ -451,6 +480,22 @@ export const BattleScene: React.FC<BattleSceneProps> = ({
                   <span className="font-mono text-slate-400">
                     ({formatItemStats(combat.rewards.loot.stats).join(' · ') || 'Equipamento'})
                   </span>
+                </div>
+              )}
+              {combat.rewards.materials && Object.keys(combat.rewards.materials).length > 0 && (
+                <div className="flex flex-wrap gap-1 mt-1">
+                  {(Object.entries(combat.rewards.materials) as [MaterialId, number][]).map(
+                    ([matId, qty]) =>
+                      qty > 0 ? (
+                        <span
+                          key={matId}
+                          className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] font-mono"
+                          style={{ color: MATERIALS[matId].color }}
+                        >
+                          +{qty} {MATERIALS[matId].shortName}
+                        </span>
+                      ) : null
+                  )}
                 </div>
               )}
             </div>

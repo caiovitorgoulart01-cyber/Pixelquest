@@ -23,11 +23,52 @@ interface RecordedRect {
   color: string;
 }
 
-// Persistent sprite caches so walking & entity rendering never recompute SVG paths in JS
+// Bounded LRU sprite caches so walking & rendering stay 60fps without growing RAM unbounded
+const MAX_HERO_CACHE = 24;
+const MAX_ENTITY_CACHE = 48;
+const MAX_PORTRAIT_CACHE = 12;
+const MAX_TILEMAP_CACHE = 2;
+
 const heroPathCache = new Map<string, SvgPathBatch[]>();
 const entityPathCache = new Map<string, SvgPathBatch[]>();
 const portraitPathCache = new Map<string, SvgPathBatch[]>();
 const tileMapCache = new Map<string, [SvgPathBatch[], SvgPathBatch[]]>();
+
+function setBoundedCache<V>(cache: Map<string, V>, key: string, value: V, maxSize: number) {
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= maxSize) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) {
+      cache.delete(oldestKey);
+    }
+  }
+  cache.set(key, value);
+}
+
+/**
+ * Releases cached tilemap & sprite buffers not needed for the active zone
+ * so Hermes garbage collection frees memory promptly on zone transitions / backgrounding.
+ */
+export function prunePixelCaches(keepZoneId?: string) {
+  if (!keepZoneId) {
+    tileMapCache.clear();
+    entityPathCache.clear();
+    portraitPathCache.clear();
+    return;
+  }
+  for (const key of Array.from(tileMapCache.keys())) {
+    if (key !== keepZoneId) {
+      tileMapCache.delete(key);
+    }
+  }
+  if (entityPathCache.size > 24) {
+    entityPathCache.clear();
+  }
+  if (portraitPathCache.size > 6) {
+    portraitPathCache.clear();
+  }
+}
 
 function parseColor(color: string): { fill: string; fillOpacity?: number } {
   const m = color.match(
@@ -170,7 +211,7 @@ function getHeroPaths(vocation: VocationId, facing: Direction, walkStep: number)
   const { ctx, rects } = createCanvasRecorder();
   drawHero(ctx, 0, 0, 16, vocation, facing, walkStep % 4);
   const built = rectsToSequentialPaths(rects);
-  heroPathCache.set(key, built);
+  setBoundedCache(heroPathCache, key, built, MAX_HERO_CACHE);
   return built;
 }
 
@@ -181,7 +222,7 @@ function getEntityPaths(spriteKey: string, bobFrame: number, used: boolean): Svg
   const { ctx, rects } = createCanvasRecorder();
   drawEntitySprite(ctx, spriteKey, 0, 0, 16, bobFrame, used);
   const built = rectsToSequentialPaths(rects);
-  entityPathCache.set(key, built);
+  setBoundedCache(entityPathCache, key, built, MAX_ENTITY_CACHE);
   return built;
 }
 
@@ -192,7 +233,7 @@ function getPortraitPaths(portraitKey: string, vocation?: VocationId): SvgPathBa
   const { ctx, rects } = createCanvasRecorder();
   drawPortrait(ctx, portraitKey, 64, vocation);
   const built = rectsToSequentialPaths(rects);
-  portraitPathCache.set(key, built);
+  setBoundedCache(portraitPathCache, key, built, MAX_PORTRAIT_CACHE);
   return built;
 }
 
@@ -295,7 +336,7 @@ export const BakedTileLayer: React.FC<BakedTileLayerProps> = React.memo(
         bakeTileMapPaths(tiles, 0),
         bakeTileMapPaths(tiles, 26),
       ];
-      tileMapCache.set(zoneId, pair);
+      setBoundedCache(tileMapCache, zoneId, pair, MAX_TILEMAP_CACHE);
       return pair;
     }, [zoneId, tiles]);
 
